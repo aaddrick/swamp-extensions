@@ -9,12 +9,95 @@ nothing until it fails on broken code.**
 ```sh
 ~/.swamp/deno/deno task test          # deno test --allow-read=. --deny-net --deny-env
 ~/.swamp/deno/deno run --allow-read=. --allow-write=. --allow-run tools/mutation-ledger.ts
+~/.swamp/deno/deno task test:live     # opt-in, real network: see "Live tests" below
+swamp workflow run live-smoke         # opt-in, real network, through swamp
 ```
 
 `--deny-net` and `--deny-env` are part of the contract, not decoration: a stray
 request to `api.steampowered.com` or a read of the host environment fails the run.
 Every HTTP call goes through an injected `fetch` (`_http` on method args) and an
 overridable `baseUrl` / `cdnBase`.
+
+## Live tests (opt-in)
+
+The offline suite proves the code against what Steam returned on 2026-11-03.
+It cannot notice Steam changing, and it calls `execute` directly, so it cannot
+notice how swamp itself feeds a behavior. Two opt-in layers cover that. Neither
+runs in `deno task test`, and neither is part of the mutation ledger: their
+verdict depends on a third party's servers on the day, so a "mutation killed"
+there could just as well be Steam being down, and a survivor could be Steam
+returning a value that happens to satisfy the mutant. The ledger stays
+deterministic; the live layers answer a different question ("does the real
+API still match the captures and the code?").
+
+**1. Live contract suite**: `live/steam_live.ts`.
+
+```sh
+~/.swamp/deno/deno task test:live
+# deno test --allow-read=. --allow-net=api.steampowered.com,store.steampowered.com,shared.akamai.steamstatic.com
+#           --deny-env --deny-write --deny-run --deny-ffi live/steam_live.ts
+```
+
+- Network is limited to the three hosts the code uses (`API_BASE`,
+  `STORE_BASE`, `CDN_BASE` in `lib/steam.ts`); no env, no writes. Fixtures are
+  read for comparison and never written.
+- The file name does not match Deno's default test glob
+  (`{*_,*.,}test.{ts,…}`), so `deno task test` never picks it up; the task names
+  it explicitly. `live/drift_test.ts` (the drift helper's own tests) does match
+  and runs offline with the rest.
+- Production paths: every behavior runs through its real `execute`, with
+  arguments parsed by its own schemas and a `testContext`, and **no** `_http`
+  seam: real `fetch`, real retry and backoff, real Zod parsing. The only
+  addition is a pass-through on `globalThis.fetch` that counts requests and
+  spaces them ≥ 3 s apart on the API and store hosts (1 s on the CDN), with a
+  hard cap of 40 requests.
+- Coverage: catalog `query` (3 items, same request as the capture) and past
+  the end; `scan` to completion on a 17-item filter, then resumed into the empty
+  end-of-results page; GetTagList raw (drift), `sync` full then "unchanged" with
+  the stored hash, and the no-`language` `{}`; `items` for all five ID kinds plus
+  a nonexistent appid (success 15, appid 0, empty name; tag
+  `asset_url_format: ""`); `media` Hades header (200, `image/jpeg`, JPEG magic
+  bytes) and a tag reported missing; categories raw (drift) and `sync` (types
+  0–3); players raw (drift), a popular app, the 404 / result 42 case and a
+  0-player app; `details` for Hades (drift), `success: false`, a free app with
+  `filters=price_overview` (`data: []`) and comma-separated `appids` (400 without
+  the filter, 200 with it).
+- Drift (`live/drift.ts`): compares structure, not values. Each JSON path
+  (array elements collapse to `[]`) with the types seen there. A `required`
+  path that is missing live, or any `required`/`typed` path whose live type was
+  never captured, fails with a readable list. A captured path absent live, or a
+  new live path, is a printed warning: Steam omits default values, so absence
+  alone usually means a value changed. A `required` path the capture itself
+  lacks is a rule error (throws), so a rule cannot pass vacuously.
+- Size and time: 20 tests, 22 requests, about 95 s.
+
+**2. End-to-end smoke through swamp**: `workflows/workflow-live-smoke.yaml`.
+
+```sh
+swamp workflow validate live-smoke
+swamp workflow run live-smoke
+# on failure: swamp report get @swamp/workflow-summary --workflow live-smoke --json
+```
+
+Every behavior method runs once with tiny arguments (9 requests), then
+`select` over the scanned data and an `assert` gate that reads every
+behavior's stored output. It creates auto-definitions `smoke-catalog`,
+`smoke-scan`, `smoke-taglist`, `smoke-items`, `smoke-media`,
+`smoke-categories`, `smoke-players`, `smoke-details` and `smoke-select` in
+`.swamp/` (gitignored). `workflows/workflow-live-smoke_test.ts` checks its
+structure offline (each method exactly once, no `allowFailure`, the gate reads
+every behavior). Do **not** use `find-op-games` as a smoke test: it sweeps
+the whole catalog.
+
+Its first run found a real bug the offline suite could not: swamp validates
+method arguments with the global arguments merged in, so the strict method
+schemas rejected 7 of 8 behaviors. Fixed by `acceptGlobalArgs`
+(`lib/args.ts`), pinned by `behaviors/swamp_args_test.ts`; details in
+`docs/api-notes.md`.
+
+**Last green run of both layers: 2026-11-03** (contract suite 20/20, 22
+requests, 95 s; `live-smoke` 10/10 steps, gate passed). Update this date when
+you rerun them.
 
 ## Traps and how this repo handles them
 
@@ -37,6 +120,10 @@ overridable `baseUrl` / `cdnBase`.
   `readModelData` as always `[]` and has **no** `deleteResource` /
   `getDeletedResources`, despite the docs. The context is a plain object, so
   `fixtures/helpers.ts` assigns both; production code needs no extra seam.
+- swamp (20261025.010734.0) validates method arguments against the method
+  schema with the definition's global arguments merged in, and routes
+  `--input` keys by the method schema's shape. `createModelTestContext` does
+  neither; only a real `swamp` run shows it (see "Live tests").
 - `ctx.createCelEnvironment()` compares JS numbers against int literals fine;
   comparing `null` (`null < 2000`) is a "no such overload" error, which is why
   `select` has an explicit `onError` policy.
@@ -47,8 +134,8 @@ Each row: guarded rule → one-line mutation → the test that must go red.
 `tools/mutation-ledger.ts` applies each mutation, checks the test was green
 first, requires it to fail, then restores the file. A `from` string
 that matches zero or several times fails the run, so a row can't silently
-mutate the wrong spot. Last run: **160/160 killed**
-(2026-11-03). Paths drop the leading `extensions/`, and
+mutate the wrong spot. Last run: **163/163 killed**
+(2026-11-03). Paths drop the leading `extensions/` (other top-level folders such as `live/` and `workflows/` keep theirs), and
 `behaviors/` is short for `behaviors/steam-store/`.
 
 | Guarded rule | Mutation | Test that reds |
@@ -180,7 +267,7 @@ mutate the wrong spot. Last run: **160/160 killed**
 | Default CSV projection is every field of the first row | lib/select.ts: `columns ?? (rows[0] ? Object.keys(rows[0]) : [])` → `columns ?? []` | behaviors/select_test "no columns: the CSV has every row field" |
 | Default projection (lib) | lib/select.ts: `columns ?? (rows[0] ? Object.keys(rows[0]) : [])` → `columns ?? []` | lib/select_test "project: without columns" |
 | sortRows compares strings | lib/select.ts: `return sa < sb ? -1 : sa > sb ? 1 : 0;` → `return 0;` | lib/select_test "sortRows: strings ascending" |
-| sortRows orders booleans false < true | lib/select.ts: `return Number(a) - Number(b);` → `return Number(b) - Number(a);` | lib/select_test "sortRows: booleans sort" |
+| sortRows orders booleans false < true (via string compare) | lib/select.ts: `return sa < sb ? -1 : sa > sb ? 1 : 0;` → `return sa < sb ? 1 : sa > sb ? -1 : 0;` | lib/select_test "sortRows: booleans sort" |
 | sortRows: nulls last ascending too | lib/select.ts: `return aNull ? 1 : -1;` → `return (aNull ? 1 : -1) * (dir === "desc" ? 1 : -1);` | lib/select_test "sortRows: nulls sort last in ascending" |
 | sortRows rejects an unknown field | lib/select.ts: `if (!(field in rows[0])) throw` → `if (false) throw` | lib/select_test "sortRows: stable multi-key" |
 | project rejects an unknown column | lib/select.ts: `if (!(s.field in rows[0])) throw` → `if (false) throw` | lib/select_test "project: header overrides" |
@@ -213,5 +300,8 @@ mutate the wrong spot. Last run: **160/160 killed**
 | Gate's reviewCount bound is exclusive | workflows/workflow-find-op-games.yaml: `r.reviewCount < inputs.maxReviews` → `r.reviewCount <= inputs.maxReviews` | workflows/workflow-find-op-games_test "gate re-checks every row" |
 | Gate checks descriptor 3 | workflows/workflow-find-op-games.yaml: `!(3 in r.contentDescriptorids \|\|` → `!(false \|\|` | workflows/workflow-find-op-games_test "gate re-checks every row" |
 | Gate checks descriptor 4 | workflows/workflow-find-op-games.yaml: `\|\| 4 in r.contentDescriptorids)` → `\|\| false)` | workflows/workflow-find-op-games_test "gate re-checks every row" |
+| swamp-merged global args are accepted by strict method schemas | lib/args.ts: `const known = new Set([...Object.keys(schema.shape), ...globalKeys]);` → `const known = new Set([...Object.keys(schema.shape)]);` | behaviors/swamp_args_test "swamp args: @aaddrick/steam-store/catalog.query accepts" |
+| Method typos still rejected after the global-args wrapper | lib/args.ts: `if (extra.length > 0) ctx.issues.push(` → `if (false) ctx.issues.push(` | behaviors/swamp_args_test "swamp args: @aaddrick/steam-store/catalog.query accepts" |
+| Live drift: a missing required field fails | live/drift.ts: `if (!got.has(path)) failures.push(`missing required field` → `if (!got.has(path)) warnings.push(`missing required field` | live/drift_test "drift: a required field that disappears fails" |
 
 Add a row whenever a rule is added; a rule without a killing test is not guarded.

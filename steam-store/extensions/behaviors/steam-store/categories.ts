@@ -8,12 +8,13 @@
  * Co-op), 2 features (Additional High-Quality Audio), 3 controller (Full
  * controller support).
  *
- * Verification: schema-verified on a captured response (72 categories).
+ * Verification: live-verified 2026-11-03 (72 categories, types 0–3);
+ * schema-verified offline on a captured response.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { BaseUrlSchema } from "../../lib/args.ts";
+import { acceptGlobalArgs, BaseUrlSchema } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { CategoriesResponseSchema } from "../../lib/schemas.ts";
 import { API_BASE, callService } from "../../lib/steam.ts";
@@ -31,7 +32,7 @@ const CategoryEntrySchema = z.object({
 });
 
 /** Behavior definition for `IStoreBrowseService/GetStoreCategories`. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/categories",
   version: "2026.11.03.1",
   description: "Sync the Steam store category ID → name table (GetStoreCategories)",
@@ -81,4 +82,4 @@ export const behavior = {
       },
     },
   },
-};
+});

@@ -134,11 +134,23 @@ Deno.test("players.get: HTTP 200 with a non-OK result is an error carrying that 
   assertEquals(t.getWrittenResources(), []);
 });
 
+Deno.test("players.get: real captured 0-player response stores 0", async () => {
+  // Captured live 2026-11-03 (appid 4259020): Steam sends `player_count: 0`
+  // explicitly; it is not omitted as a protobuf default.
+  const { http, calls } = stubFetch({ [PLAYERS]: () => fixture("players_zero_2026-11-03.json") });
+  const t = testContext({ globalArgs: { baseUrl: API } });
+  await players.methods.get.execute({ appid: 4259020, _http: http }, t.ctx);
+  const [w] = t.getWrittenResources();
+  assertEquals([w.name, w.data.appid, w.data.playerCount], ["players-4259020", 4259020, 0]);
+  assertEquals(calls.length, 1);
+});
+
 Deno.test("players.get: HTTP 200, result 1, no player_count is an error (pins a guess)", async () => {
-  // PINS A GUESS, not captured behaviour. Steam omits default values, so a real
-  // app with 0 current players may answer `{"response":{"result":1}}`. Current
-  // code treats that as "no player data" and throws. Unverified: see the
-  // Unverified table in docs/api-notes.md. Change only with a live capture.
+  // Hand-written body. The test name keeps "pins a guess" because the mutation
+  // ledger refers to it. Originally this guessed at the 0-player shape; that is
+  // now captured (players_zero_2026-11-03.json: `player_count: 0` is present),
+  // so a result-1 body without a count is not a known Steam answer. It stays an
+  // error rather than being reported as 0 players.
   const { http } = stubFetch({ [PLAYERS]: () => ({ response: { result: 1 } }) });
   const t = testContext({ globalArgs: { baseUrl: API } });
   const err = await assertRejects(
@@ -168,16 +180,28 @@ Deno.test("details.get: real captured appdetails stores the raw data block", asy
 });
 
 Deno.test("details.get: filters are comma-joined", async () => {
-  // The `data: []` body is HAND-WRITTEN and PINS A GUESS: that appdetails
-  // answers `[]` when a filter matched nothing is reported, not captured
-  // (Unverified table in docs/api-notes.md). The test proves the body is
-  // stored as-is, not that Steam sends it.
+  // Hand-written body; the request shape is what is under test here. That
+  // Steam answers `data: []` when a filter matches nothing is captured in
+  // appdetails_free_price_overview_2026-11-03.json (next test).
   const { http, calls } = stubFetch({ "/api/appdetails": () => ({ "10": { success: true, data: [] } }) });
   const t = testContext({ globalArgs: { cc: "us", l: "english", baseUrl: STORE } });
   await details.methods.get.execute({ appid: 10, filters: ["price_overview", "metacritic"], _http: http }, t.ctx);
   assertEquals(calls[0].url.searchParams.get("filters"), "price_overview,metacritic");
   const [w] = t.getWrittenResources();
   assertEquals([w.data.filters, w.data.data], [["price_overview", "metacritic"], []]);
+});
+
+Deno.test("details.get: real captured free app with filters=price_overview stores data []", async () => {
+  // Captured live 2026-11-03: Dota 2 (free) has no price_overview, and Steam
+  // answers `{"570":{"success":true,"data":[]}}`: success, with an empty array.
+  const { http, calls } = stubFetch({
+    "/api/appdetails": () => fixture("appdetails_free_price_overview_2026-11-03.json"),
+  });
+  const t = testContext({ globalArgs: { cc: "us", l: "english", baseUrl: STORE } });
+  await details.methods.get.execute({ appid: 570, filters: ["price_overview"], _http: http }, t.ctx);
+  assertEquals(calls[0].url.searchParams.get("filters"), "price_overview");
+  const [w] = t.getWrittenResources();
+  assertEquals([w.name, w.data.filters, w.data.data], ["details-570", ["price_overview"], []]);
 });
 
 Deno.test("details.get: a response with no entry for the requested appid is an error", async () => {

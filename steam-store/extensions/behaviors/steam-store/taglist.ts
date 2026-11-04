@@ -6,12 +6,14 @@
  * byte-identical to the answer for a missing `language`, so `language` is
  * always sent and an empty answer keeps the previous table and hash.
  *
- * Verification: schema-verified on captured full and empty responses.
+ * Verification: live-verified 2026-11-03 (full list, then "unchanged" for
+ * the stored hash); schema-verified offline on captured full and empty
+ * responses.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { BaseUrlSchema } from "../../lib/args.ts";
+import { acceptGlobalArgs, BaseUrlSchema } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { TagListResourceSchema, TagListResponseSchema } from "../../lib/schemas.ts";
 import { API_BASE, buildQueryUrl, callServiceUrl } from "../../lib/steam.ts";
@@ -31,7 +33,7 @@ type SyncArgs = z.infer<typeof SyncArgsSchema>;
 export const TAGLIST_INSTANCE = "taglist";
 
 /** Behavior definition for `IStoreService/GetTagList`. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/taglist",
   version: "2026.11.03.1",
   description: "Sync the Steam store tag ID → name table (IStoreService/GetTagList), cached by version hash",
@@ -92,4 +94,4 @@ export const behavior = {
       },
     },
   },
-};
+});

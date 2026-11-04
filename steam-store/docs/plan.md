@@ -13,7 +13,8 @@ an image pull, or anything else the API supports.
 
 Status (2026-11-03): **steps 1–7 executed.** All behaviors, the report, the
 workflow, fixtures, 79 tests and the mutation ledger (12/12 killed) are in.
-Steps 8 (live smoke, push) remain opt-in. Deviations from this plan are listed
+Step 8 live smoke done 2026-11-03 (`deno task test:live` and the `live-smoke`
+workflow; see testing-methodology "Live tests"); push remains opt-in. Deviations from this plan are listed
 under "Build-time decisions" at the end. Reference spec lives at
 `/home/aaddrick/source/steamstats` (untouched); API facts below come from its
 `docs/api/`.
@@ -222,7 +223,9 @@ chunking, review-less exclusion, 404 honesty), `reports/rows-summary_test.ts`,
 5. Adversarial-review gate (mechanical checks first).
 6. Tests + fixtures → `deno test`; reproduce the mutation ledger.
 7. `swamp workflow validate find-op-games`.
-8. (opt-in later) live smoke test; (opt-in later) `swamp extension push`.
+8. Live smoke test: **done 2026-11-03** (contract suite + `live-smoke`
+   workflow; it found and fixed the global-args/strict-schema incompatibility,
+   see api-notes). (opt-in later) `swamp extension push`.
 
 ## To confirm at build time
 

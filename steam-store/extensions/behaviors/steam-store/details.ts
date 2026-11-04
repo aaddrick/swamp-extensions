@@ -7,11 +7,14 @@
  * `filters=price_overview`. The often-cited limit of ~200 requests per 5
  * minutes is unverified; HTTP 429 is retried with backoff.
  *
- * Verification: schema-verified on a captured response.
+ * Verification: live-verified 2026-11-03 (success, `success: false`, and
+ * `filters=price_overview` on a free app → `data: []`); schema-verified
+ * offline on captured responses.
  *
  * @module
  */
 import { z } from "npm:zod@4";
+import { acceptGlobalArgs } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { AppDetailsResponseSchema } from "../../lib/schemas.ts";
 import { buildQueryUrl, getJson, SteamResultError, STORE_BASE } from "../../lib/steam.ts";
@@ -32,14 +35,14 @@ const GetArgsSchema = z.strictObject({
 type GetArgs = z.infer<typeof GetArgsSchema>;
 
 /** Behavior definition for the store `appdetails` endpoint. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/details",
   version: "2026.11.03.1",
   description: "Full store-page details for one Steam app (store.steampowered.com/api/appdetails)",
   globalArguments: GlobalArgsSchema,
   resources: {
     details: {
-      description: "The raw `data` block for one app (reportedly `[]` when a filter matched nothing; unverified)",
+      description: "The raw `data` block for one app (`[]` when a filter matched nothing; captured 2026-11-03)",
       schema: z.object({
         appid: z.number().int(),
         cc: z.string(),
@@ -82,4 +85,4 @@ export const behavior = {
       },
     },
   },
-};
+});

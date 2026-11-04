@@ -11,12 +11,13 @@
  * the stored result keeps it so positions still line up with `ids`.
  * Consumers must filter `success !== 1` themselves (`select` does).
  *
- * Verification: schema-verified on captured responses for all five ID kinds.
+ * Verification: live-verified 2026-11-03 for all five ID kinds plus a
+ * nonexistent appid; schema-verified offline on the captured response.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { BaseUrlSchema, type DataRequest, DataRequestSchema } from "../../lib/args.ts";
+import { acceptGlobalArgs, BaseUrlSchema, type DataRequest, DataRequestSchema } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { GetItemsResponseSchema, type StoreItem, type StoreItemId, StoreItemIdSchema } from "../../lib/schemas.ts";
 import { API_BASE, callService, type HttpOptions } from "../../lib/steam.ts";
@@ -75,7 +76,7 @@ export async function fetchItems(
 }
 
 /** Behavior definition for `IStoreBrowseService/GetItems`. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/items",
   version: "2026.11.03.1",
   description: "Look up Steam store items by appid, packageid, bundleid, tagid or creatorid (GetItems)",
@@ -112,4 +113,4 @@ export const behavior = {
       },
     },
   },
-};
+});

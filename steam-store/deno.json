@@ -17,7 +17,8 @@
   },
   "tasks": {
     "test": "deno test --allow-read=. --deny-net --deny-env",
-    "check": "deno check extensions/**/*.ts fixtures/*.ts workflows/*.ts"
+    "check": "deno check extensions/**/*.ts fixtures/*.ts workflows/*.ts live/*.ts",
+    "test:live": "deno test --allow-read=. --allow-net=api.steampowered.com,store.steampowered.com,shared.akamai.steamstatic.com --deny-env --deny-write --deny-run --deny-ffi live/steam_live.ts"
   },
   "exclude": [
     ".scratch/",

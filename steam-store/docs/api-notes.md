@@ -22,16 +22,21 @@ of this can change without notice.
 
 | Behavior | Endpoint | Verification |
 |---|---|---|
-| `catalog` | `IStoreQueryService/Query/v1` | schema-verified on a captured page; paging and sort stability observed live by the reference project |
-| `taglist` | `IStoreService/GetTagList/v1` | schema-verified on captured full and empty (`have_version_hash`) responses |
-| `items` | `IStoreBrowseService/GetItems/v1` | schema-verified on a capture covering all five ID kinds plus a nonexistent appid |
-| `media` | CDN `shared.akamai.steamstatic.com/store_item_assets/` + `asset_url_format` | URL construction verified live (Hades `header.jpg` → 200); unit-tested against a stub |
-| `categories` | `IStoreBrowseService/GetStoreCategories/v1` | schema-verified on a capture (72 categories; all four `type` values 0–3 occur) |
-| `players` | `ISteamUserStats/GetNumberOfCurrentPlayers/v1` | schema-verified on captured 200 and 404 responses |
-| `details` | `store.steampowered.com/api/appdetails` | schema-verified on captured success and `success: false` responses |
+| `catalog` | `IStoreQueryService/Query/v1` | **live-verified 2026-11-03**: `query` (3-item page, appids 10/20/30 under sort 2, same structure as the capture) and `start` past the end; `scan` completed live on a 17-item filter and its resume hit the empty end-of-results page. Paging and sort stability beyond that: observed live by the reference project |
+| `taglist` | `IStoreService/GetTagList/v1` | **live-verified 2026-11-03**: full list, then `{}` for the stored `have_version_hash`; `{}` without `language` |
+| `items` | `IStoreBrowseService/GetItems/v1` | **live-verified 2026-11-03**: all five ID kinds plus a nonexistent appid, request order kept, same structure as the capture |
+| `media` | CDN `shared.akamai.steamstatic.com/store_item_assets/` + `asset_url_format` | **live-verified 2026-11-03**: Hades `header.jpg` → 200 `image/jpeg` (56 KB, JPEG magic bytes); a tag reported missing |
+| `categories` | `IStoreBrowseService/GetStoreCategories/v1` | **live-verified 2026-11-03**: 72 categories, all four `type` values 0–3, same structure as the capture |
+| `players` | `ISteamUserStats/GetNumberOfCurrentPlayers/v1` | **live-verified 2026-11-03**: 200 for a popular app, 404 / result 42 for a nonexistent one, 0-player shape captured (below) |
+| `details` | `store.steampowered.com/api/appdetails` | **live-verified 2026-11-03**: success (same structure as the capture), `success: false`, `filters=price_overview` on a free app (`data: []`), comma-separated `appids` → 400 without the filter |
 
-No behavior has been smoke-tested end to end through `swamp` against the live
-API yet (plan step 8, opt-in).
+"Live-verified" means both live layers passed on that date: the contract
+suite (`deno task test:live`, `live/steam_live.ts`: production `execute`
+with real fetch and retries, production Zod schemas, structural drift against
+the fixtures) and the end-to-end `live-smoke` swamp workflow (every behavior
+method once through `swamp workflow run`, ending in an assert gate). See
+`docs/testing-methodology.md`, "Live tests". The offline suite still runs only
+on the captures.
 
 ## Behaviour worth knowing
 
@@ -53,6 +58,9 @@ API yet (plan step 8, opt-in).
 - **Tag items** (`{"tagid": N}`) return `asset_url_format: ""`; `media` reports
   them as having no assets.
 - **players**: nonexistent appid → HTTP 404 `{"response":{"result":42}}`.
+  An app with 0 current players answers `{"response":{"player_count":0,"result":1}}`:
+  `player_count` is sent even though it is 0 (captured 2026-11-03, appid
+  4259020, `fixtures/players_zero_2026-11-03.json`).
   `players` treats any 404 as no match (even with a non-JSON body). Other
   non-retryable statuses (e.g. 403) are rethrown as `SteamHttpError`; 408, 429
   and 5xx are retried with backoff and, if they persist, fail with
@@ -67,7 +75,11 @@ API yet (plan step 8, opt-in).
   capture-derived entry with `type` removed).
 - **appdetails**: comma-separated `appids` → 400 unless `filters=price_overview`.
   Without `cc`, currency follows the caller's IP. Nonexistent app →
-  `{"<id>": {"success": false}}`. The ~200 requests / 5 min limit is widely cited
+  `{"<id>": {"success": false}}`. `filters=price_overview` on a free app
+  (Dota 2, 570) → `{"570":{"success":true,"data":[]}}`: success with an empty
+  array, not an object (captured 2026-11-03,
+  `fixtures/appdetails_free_price_overview_2026-11-03.json`); `details`
+  stores it as-is. The ~200 requests / 5 min limit is widely cited
   and unverified; 429 is retried with backoff, waiting longer when
   `Retry-After` asks for more than the backoff step.
 
@@ -83,10 +95,29 @@ API yet (plan step 8, opt-in).
 | `elanguage` mapping | partly unverified |
 | Query filters beyond `type_filters` / `released_only` | likely exist; untested, not exposed |
 | GetItems batch ceiling | unverified |
-| Rate limits (all endpoints) | none hit at ~1 req / 5 s; actual limits unknown |
-| GetNumberOfCurrentPlayers for an app with 0 players | not captured. Defaults are omitted, so it may answer `{"response":{"result":1}}` with no `player_count`; `players` currently throws on that (pinned by a test marked as a guess). Capture before changing. |
-| appdetails `data: []` when `filters` match nothing | reported, not captured; `details` stores whatever `data` arrives, and its test on `[]` uses a hand-written body |
+| Rate limits (all endpoints) | none hit at ~1 req / 5 s, nor by the live suite (22 requests ≥ 3 s apart) or the smoke workflow (9 requests, mostly in parallel); actual limits unknown |
 | GetStoreCategories `type` group labels | all four values captured; the meanings (store section / player modes / features / controller) are inferred from the names |
+
+### Settled 2026-11-03 (moved out of the table above)
+
+| Item | Resolution | Evidence |
+|---|---|---|
+| GetNumberOfCurrentPlayers for an app with 0 players | `{"response":{"player_count":0,"result":1}}`: the count is present. The current `players` code already stores it as 0; no change needed. A `result: 1` body without `player_count` is not a known Steam answer and stays an error. | Three obscure released games (appids 4259020, 4259060, 4259180, picked from a Query page with 0 reviews) all answered that body; captured as `fixtures/players_zero_2026-11-03.json`; offline test "real captured 0-player response stores 0"; rechecked by the live suite |
+| appdetails `data: []` when `filters` match nothing | Confirmed: free app + `filters=price_overview` → `success: true, data: []`. Also with comma-separated `appids` (`1145360,570`). | `fixtures/appdetails_free_price_overview_2026-11-03.json`; offline test "real captured free app with filters=price_overview stores data []"; rechecked by the live suite |
+
+## swamp runtime fact (found by the live smoke, 2026-11-03)
+
+swamp 20261025.010734.0 validates a method's arguments with the definition's
+global arguments merged in (defaults included), and routes `--input` keys by
+the method schema's shape. Strict (`z.strictObject`) method schemas therefore
+rejected every run whose globals were non-empty: the first `live-smoke` run
+failed 7 of 8 behaviors with `Method arguments validation failed:
+Unrecognized keys: "language", "countryCode"` (only `players`, whose globals
+are empty by default, passed). The offline suite calls `execute` directly and
+could not see it. Every behavior now wraps its definition in
+`acceptGlobalArgs` (`extensions/lib/args.ts`): strict method schemas accept the
+global keys and still reject anything else. Pinned offline by
+`extensions/behaviors/steam-store/swamp_args_test.ts`.
 
 ## Not implemented (by design, until verified live)
 

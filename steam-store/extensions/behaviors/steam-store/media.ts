@@ -8,14 +8,15 @@
  * use other, unverified routes and are deliberately not implemented; see
  * `docs/api-notes.md`.
  *
- * Verification: URL construction verified live (Hades `header.jpg` → 200);
- * filename resolution schema-verified on a captured GetItems response; the
- * download itself unit-tested against a stub CDN.
+ * Verification: live-verified 2026-11-03 end to end (Hades `header.jpg` →
+ * 200 `image/jpeg`; a tag reported missing); offline, filename resolution is
+ * schema-verified on a captured GetItems response and the download is
+ * unit-tested against a stub CDN.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { BaseUrlSchema } from "../../lib/args.ts";
+import { acceptGlobalArgs, BaseUrlSchema } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { StoreItemIdSchema } from "../../lib/schemas.ts";
 import { API_BASE, CDN_BASE, getBytes } from "../../lib/steam.ts";
@@ -75,7 +76,7 @@ export function imageContentType(header: string | null, filename: string): strin
 }
 
 /** Behavior definition for store-item asset downloads. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/media",
   version: "2026.11.03.1",
   description: "Download Steam store-item images (header, capsules, library art) from the asset CDN",
@@ -149,4 +150,4 @@ export const behavior = {
       },
     },
   },
-};
+});

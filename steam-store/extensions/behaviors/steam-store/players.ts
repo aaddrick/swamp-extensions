@@ -5,12 +5,14 @@
  * with `{"response": {"result": 42}}` (no match); that is reported as an
  * error, never as 0 players.
  *
- * Verification: schema-verified on captured 200 and 404 responses.
+ * Verification: live-verified 2026-11-03 (200, 404 / result 42, and a
+ * 0-player app, which sends `player_count: 0`); schema-verified offline on
+ * captured 200, 404 and 0-player responses.
  *
  * @module
  */
 import { z } from "npm:zod@4";
-import { BaseUrlSchema } from "../../lib/args.ts";
+import { acceptGlobalArgs, BaseUrlSchema } from "../../lib/args.ts";
 import { type Ctx, type Handle, httpOptions, type HttpSeam } from "../../lib/context.ts";
 import { ERESULT } from "../../lib/enums.ts";
 import { PlayersResponseSchema } from "../../lib/schemas.ts";
@@ -32,7 +34,7 @@ const GetArgsSchema = z.strictObject({
 type GetArgs = z.infer<typeof GetArgsSchema>;
 
 /** Behavior definition for `ISteamUserStats/GetNumberOfCurrentPlayers`. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/players",
   version: "2026.11.03.1",
   description: "Current concurrent player count for one Steam app (GetNumberOfCurrentPlayers)",
@@ -88,4 +90,4 @@ export const behavior = {
       },
     },
   },
-};
+});

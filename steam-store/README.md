@@ -98,10 +98,14 @@ groups or columns to ask a different question; no code changes are needed.
 ~/.swamp/deno/deno task test   # no network, no env access
 ~/.swamp/deno/deno run --allow-read=. --allow-write=. --allow-run tools/mutation-ledger.ts
 swamp workflow validate find-op-games
+
+# Opt-in, against the LIVE Steam API (keyless, read-only)
+~/.swamp/deno/deno task test:live   # contract + drift suite, ~22 requests, ~95 s
+swamp workflow run live-smoke       # every behavior method once through swamp, then an assert gate
 ```
 
 See [docs/testing-methodology.md](docs/testing-methodology.md) for the test
-rules and the mutation ledger.
+rules, the mutation ledger and the live tests.
 
 ## License
 

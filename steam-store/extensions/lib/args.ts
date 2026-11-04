@@ -71,3 +71,55 @@ export const SCAN_DEFAULT_DATA_REQUEST: DataRequest = Object.freeze({
 
 /** Optional base-URL override, used as a test seam and for proxies. */
 export const BaseUrlSchema = z.url().optional().describe("Override the API host (test seam / proxy)");
+
+/**
+ * Make a behavior's strict method-argument schemas work under swamp.
+ *
+ * swamp (verified with 20261025.010734.0, 2026-11-03) validates a method's
+ * arguments against the method's schema with the definition's global
+ * arguments merged in, defaults included. A `z.strictObject` method schema
+ * therefore rejects every run whose globals are non-empty ("Method arguments
+ * validation failed: Unrecognized keys: \"language\", \"countryCode\""), which
+ * is every behavior here except `players`. Found by the live smoke workflow;
+ * the offline suite calls `execute` directly and could not see it.
+ *
+ * Adding the global keys to the method schema is not an option: swamp routes
+ * `--input` keys by the method schema's shape first, so `--input language=x`
+ * would stop reaching the global argument. Instead each strict method schema
+ * is replaced by a loose object with the same shape plus a check that rejects
+ * any key that is neither a method nor a global argument. The shape (and so
+ * swamp's input routing) is unchanged, a typo'd key still fails validation,
+ * and global keys pass through. They may then appear on `args`; behaviors
+ * read globals from `context.globalArgs` only.
+ *
+ * Only schemas that are strict are rewritten, so a method whose schema is a
+ * plain `z.object` keeps stripping unknown keys as before.
+ */
+export function acceptGlobalArgs<B extends { globalArguments: z.ZodObject; methods: Record<string, unknown> }>(
+  behavior: B,
+): B {
+  const globalKeys = Object.keys(behavior.globalArguments.shape);
+  for (const method of Object.values(behavior.methods) as Array<{ arguments: z.ZodObject }>) {
+    method.arguments = tolerateGlobalKeys(method.arguments, globalKeys);
+  }
+  return behavior;
+}
+
+/** Whether a Zod object rejects unknown keys (`z.strictObject`). */
+export function isStrictObject(schema: z.ZodObject): boolean {
+  const catchall = schema._zod.def.catchall;
+  return catchall !== undefined && catchall._zod.def.type === "never";
+}
+
+/**
+ * A strict object schema that also accepts `globalKeys` (see
+ * {@link acceptGlobalArgs}). Non-strict schemas are returned unchanged.
+ */
+export function tolerateGlobalKeys(schema: z.ZodObject, globalKeys: readonly string[]): z.ZodObject {
+  if (!isStrictObject(schema)) return schema;
+  const known = new Set([...Object.keys(schema.shape), ...globalKeys]);
+  return z.looseObject(schema.shape).check((ctx) => {
+    const extra = Object.keys(ctx.value as Record<string, unknown>).filter((k) => !known.has(k));
+    if (extra.length > 0) ctx.issues.push({ code: "unrecognized_keys", keys: extra, input: ctx.value });
+  });
+}

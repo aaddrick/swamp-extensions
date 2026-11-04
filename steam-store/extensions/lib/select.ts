@@ -82,7 +82,6 @@ export function selectRows(
 
 function compareValues(a: unknown, b: unknown): number {
   if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
   const sa = Array.isArray(a) ? a.join(", ") : String(a);
   const sb = Array.isArray(b) ? b.join(", ") : String(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;

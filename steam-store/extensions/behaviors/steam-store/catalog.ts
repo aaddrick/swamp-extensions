@@ -6,14 +6,17 @@
  * marker, so a sweep that fails part-way keeps what it fetched and can be
  * resumed with `fromPage`.
  *
- * Verification: request/response shapes are schema-verified against
- * captured responses (2026-11-03); paging behaviour and sort stability come
- * from live observation recorded in `docs/api-notes.md`.
+ * Verification: live-verified 2026-11-03 (`deno task test:live` and the
+ * `live-smoke` workflow): `query` on a 3-item page and past the end; `scan`
+ * to completion on a 17-item filter and resumed into the empty end-of-results
+ * page. Offline: schema-verified against captured responses. Sort stability
+ * comes from live observation recorded in `docs/api-notes.md`.
  *
  * @module
  */
 import { z } from "npm:zod@4";
 import {
+  acceptGlobalArgs,
   BaseUrlSchema,
   type DataRequest,
   DataRequestSchema,
@@ -134,7 +137,7 @@ export function filterPageItems(
 }
 
 /** Behavior definition for `IStoreQueryService/Query`. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/catalog",
   version: "2026.11.03.1",
   description: "Query the Steam store catalog (IStoreQueryService/Query): one page, or a resumable full sweep",
@@ -172,7 +175,7 @@ export const behavior = {
     query: {
       description: "Fetch one page of a catalog query and store the response as returned",
       arguments: QueryArgsSchema,
-      /** Schema-verified on a captured page; not live-smoke-tested (see `docs/api-notes.md`). */
+      /** Live-verified 2026-11-03; schema-verified offline on a captured page (see `docs/api-notes.md`). */
       execute: async (args: QueryArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
         const input = buildQueryInput({ ...args, language: g.language, countryCode: g.countryCode });
@@ -193,7 +196,8 @@ export const behavior = {
       /**
        * Schema-verified on items derived from a captured page and on the captured
        * end-of-results page (`query_end.json`); the paging loop is unit-tested
-       * against a stub server. Not live-smoke-tested.
+       * against a stub server. Live-verified 2026-11-03 on a one-page scan and a
+       * resume into the empty end-of-results page (not on a full sweep).
        */
       execute: async (args: ScanArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
@@ -329,4 +333,4 @@ export const behavior = {
       },
     },
   },
-};
+});

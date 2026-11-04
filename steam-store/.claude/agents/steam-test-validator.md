@@ -49,7 +49,7 @@ Capture output verbatim in your report:
 
 ## Project Context You Must Know
 
-- **Layout.** Behaviors in `extensions/behaviors/steam-store/*.ts`, shared logic in `extensions/lib/*.ts`, the report in `extensions/reports/`, the workflow in `workflows/workflow-find-op-games.yaml`. Tests sit beside their source as `*_test.ts`. Fixtures and helpers live in `fixtures/`.
+- **Layout.** Behaviors in `extensions/behaviors/steam-store/*.ts`, shared logic in `extensions/lib/*.ts`, the report in `extensions/reports/`, the workflow in `workflows/workflow-find-op-games.yaml`. Tests sit beside their source as `*_test.ts`. Fixtures and helpers live in `fixtures/`. Opt-in live tests live in `live/` (`steam_live.ts`; `drift_test.ts` is offline), the live smoke workflow in `workflows/workflow-live-smoke.yaml`.
 - **No real I/O.** Every HTTP call goes through an injected `fetch` (`_http` on method args) and an overridable `baseUrl` / `cdnBase`. Sleeps/backoff are injected too. `fixtures/helpers.ts` `stubFetch` routes by URL path suffix and **throws on unmatched requests**. It also records `calls` and `sleeps` so tests can assert them.
 - **Captured fixtures.** The JSON in `fixtures/` was captured from the real Steam APIs (2026-11-03). `fixtures/near-miss.ts` derives each edge item from a real captured item (`query.json`), changing only the fields under test.
 - **Harness gaps.** `createModelTestContext` (`@swamp-club/swamp-testing`) stubs `readModelData` as always `[]` and has no `deleteResource` / `getDeletedResources`. `fixtures/helpers.ts` patches both onto the context. A test that depends on cross-behavior reads without seeding them through the helper is reading an empty stub.
@@ -136,7 +136,7 @@ Read `docs/api-notes.md` and `extensions/lib/steam.ts` before this section. The 
 
 **e. Verification level.** Each behavior's module doc and its row in api-notes must match what the tests actually prove. A doc claiming "live-verified" or "schema-verified on X" with no test on X is a Critical issue.
 
-**f. Live drift. Report only.** The suite runs under `--deny-net` and must stay that way, so it can't detect Steam changing its responses. Do not make live calls. In the report, note each fixture's capture date (from api-notes or the fixture), and whether any end-to-end smoke test against the live API exists. As of the last api-notes update, none does.
+**f. Live drift. Report only.** The offline suite runs under `--deny-net` and must stay that way, so it can't detect Steam changing its responses. Live coverage is opt-in and separate: the contract + drift suite `live/steam_live.ts` (`deno task test:live`) and the `live-smoke` swamp workflow (`workflows/workflow-live-smoke.yaml`). **Do not make live calls yourself**: never run `deno task test:live` or `swamp workflow run live-smoke`, and never widen `--deny-net`. In the report, note each fixture's capture date (from api-notes or the fixture name), whether the live suite and the smoke workflow exist, and when they last ran green (the "Last green run" date in `docs/testing-methodology.md`, "Live tests"). Flag as a Warning a live-verified claim whose date is later than that recorded run, and a live test file that `deno task test` would pick up (it must not match Deno's default `*_test.ts` glob) or whose task grants more than `--allow-net` to the three Steam hosts, `--allow-read=.` and `--deny-env`.
 
 ### 6. Workflow integrity
 
@@ -207,7 +207,7 @@ $ ~/.swamp/deno/deno run --allow-read=. --allow-write=. --allow-run tools/mutati
 |---|---|---|---|---|---|---|
 | `IStoreQueryService/Query/v1` (catalog) | y | y | via steam_test | end-of-results y | y | 2026-11-03 |
 
-**Live drift:** no live calls made (by design). End-to-end smoke test against the live API: exists / does not exist.
+**Live drift:** no live calls made (by design). Live contract suite (`live/steam_live.ts`): exists / does not exist. Smoke workflow (`live-smoke`): exists / does not exist. Last green run (from testing-methodology): <date or "none recorded">.
 
 ### Critical Issues (must fix)
 #### N. [Issue type]: path/to/file_test.ts:<line>

@@ -1,0 +1,229 @@
+id: 5b544c30-12f9-4e38-bf82-ab12107bc331
+name: live-smoke
+description: >-
+  Opt-in end-to-end smoke test against the LIVE Steam API, through swamp
+  itself: every steam-store behavior method runs once with tiny arguments
+  (9 requests in total), then an assert gate re-checks every output.
+  Behavior instances are all named smoke-* and live in .swamp/. Not part of
+  `deno task test`; see docs/testing-methodology.md, "Live tests".
+tags:
+  purpose: live-smoke
+jobs:
+  - name: fetch
+    description: One call per request-making behavior method, tiny arguments
+    steps:
+      - name: catalog-query
+        description: One 5-item page of released games
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/catalog"
+          behaviorName: smoke-catalog
+          methodName: query
+          globalArgs:
+            language: english
+            countryCode: US
+          inputs:
+            start: 0
+            count: 5
+            sort: 2
+            typeFilters:
+              include_games: true
+            releasedOnly: true
+            dataRequest:
+              include_reviews: true
+              include_basic_info: true
+              include_tag_count: 20
+              include_release: true
+              include_platforms: true
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: catalog-scan
+        description: >-
+          A complete scan of a small filter (hardware, ~17 items: one page),
+          so the scan finishes in one request
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/catalog"
+          behaviorName: smoke-scan
+          methodName: scan
+          globalArgs:
+            language: english
+            countryCode: US
+          inputs:
+            count: 1000
+            sort: 2
+            typeFilters:
+              include_hardware: true
+            dataRequest:
+              include_reviews: true
+              include_basic_info: true
+              include_tag_count: 20
+            delay: 0
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: taglist
+        description: Tag ID → name table
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/taglist"
+          behaviorName: smoke-taglist
+          methodName: sync
+          globalArgs:
+            language: english
+          inputs:
+            force: true
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: items
+        description: All five ID kinds plus a nonexistent appid
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/items"
+          behaviorName: smoke-items
+          methodName: get
+          globalArgs:
+            language: english
+            countryCode: US
+          inputs:
+            ids:
+              - appid: 1145360
+              - packageid: 7
+              - bundleid: 61368
+              - tagid: 42804
+              - creatorid: 3584665
+              - appid: 999999999
+            dataRequest:
+              include_assets: true
+            name: smoke-items
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: media
+        description: Hades header image; a tag has no assets and is reported missing
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/media"
+          behaviorName: smoke-media
+          methodName: download
+          inputs:
+            ids:
+              - appid: 1145360
+              - tagid: 42804
+            assets: [header]
+            name: smoke-downloads
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: categories
+        description: Store category table
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/categories"
+          behaviorName: smoke-categories
+          methodName: sync
+          globalArgs:
+            language: english
+          inputs: {}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: players
+        description: Current players for Dota 2
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/players"
+          behaviorName: smoke-players
+          methodName: get
+          inputs:
+            appid: 570
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: details
+        description: appdetails for Hades
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/details"
+          behaviorName: smoke-details
+          methodName: get
+          globalArgs:
+            cc: us
+            l: english
+          inputs:
+            appid: 1145360
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+  - name: verify
+    description: Select over the scanned data, then gate on every output
+    dependsOn:
+      - job: fetch
+        condition:
+          type: succeeded
+    steps:
+      - name: select
+        description: Every scanned item with a name, tag names from the synced taglist
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/select"
+          behaviorName: smoke-select
+          methodName: select
+          globalArgs:
+            catalog: smoke-scan
+            taglist: smoke-taglist
+          inputs:
+            name: smoke-rows
+            selector: appid != null && appid > 0 && name != ""
+            sortBy:
+              - [appid, asc]
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: gate
+        description: >-
+          Re-check every output instead of trusting the steps' status: each
+          behavior stored what the live API is documented to return.
+        task:
+          type: assert
+          expr: >-
+            data.latest("smoke-catalog", "query-0").attributes.metadata.total_matching_records > 100000
+            && size(data.latest("smoke-catalog", "query-0").attributes.store_items) == 5
+            && data.latest("smoke-catalog", "query-0").attributes.store_items[0].appid == 10
+            && data.latest("smoke-scan", "scan-meta").attributes.complete
+            && data.latest("smoke-scan", "scan-meta").attributes.pages == 1
+            && data.latest("smoke-scan", "scan-meta").attributes.uniqueItems > 0
+            && data.latest("smoke-taglist", "taglist").attributes.count > 300
+            && data.latest("smoke-taglist", "taglist").attributes.byId["12095"] == "Sexual Content"
+            && size(data.latest("smoke-items", "smoke-items").attributes.store_items) == 6
+            && data.latest("smoke-items", "smoke-items").attributes.store_items[0].name == "Hades"
+            && data.latest("smoke-items", "smoke-items").attributes.store_items[3].assets.asset_url_format == ""
+            && data.latest("smoke-items", "smoke-items").attributes.store_items[5].success == 15
+            && size(data.latest("smoke-media", "smoke-downloads").attributes.downloaded) == 1
+            && data.latest("smoke-media", "smoke-downloads").attributes.downloaded[0].contentType == "image/jpeg"
+            && data.latest("smoke-media", "smoke-downloads").attributes.downloaded[0].bytes > 10000
+            && size(data.latest("smoke-media", "smoke-downloads").attributes.missing) == 1
+            && data.latest("smoke-categories", "categories").attributes.count > 50
+            && data.latest("smoke-players", "players-570").attributes.playerCount > 0
+            && data.latest("smoke-details", "details-1145360").attributes.data.steam_appid == 1145360
+            && data.latest("smoke-select", "smoke-rows").attributes.count > 0
+            && data.latest("smoke-select", "smoke-rows").attributes.sourceComplete
+            && size(data.latest("smoke-select", "smoke-rows").attributes.rows)
+              == data.latest("smoke-select", "smoke-rows").attributes.count
+            && data.latest("smoke-select", "smoke-rows").attributes.rows.all(r, r.appid > 0 && r.name != "")
+          message: >-
+            Live smoke gate failed: at least one behavior's stored output does not
+            match what the live Steam API is documented to return
+          severity: high
+        dependsOn:
+          - step: select
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    weight: 0
+version: 1

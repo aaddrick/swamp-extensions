@@ -15,6 +15,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { acceptGlobalArgs } from "../../lib/args.ts";
 import type { Ctx, Handle } from "../../lib/context.ts";
 import { type Row, type TagNames, toRow } from "../../lib/rows.ts";
 import { ScanMetaSchema, type StoreItem, StoreItemSchema, TagListResourceSchema } from "../../lib/schemas.ts";
@@ -120,7 +121,7 @@ export function buildRows(items: readonly StoreItem[], tagNames: TagNames, tagGr
 }
 
 /** Behavior definition for generic selection over stored store items. */
-export const behavior = {
+export const behavior = acceptGlobalArgs({
   type: "@aaddrick/steam-store/select",
   version: "2026.11.03.1",
   description: "Filter, tag-group, sort and export stored Steam store items with a CEL selector (no requests)",
@@ -217,4 +218,4 @@ export const behavior = {
       },
     },
   },
-};
+});
