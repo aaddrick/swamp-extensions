@@ -98,6 +98,11 @@ const definition = acceptGlobalArgs({
       arguments: GetArgsSchema,
       execute: async (args: GetArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
+        ctx.logger.info("Fetching {n} store items ({language}, {countryCode})", {
+          n: args.ids.length,
+          language: g.language,
+          countryCode: g.countryCode,
+        });
         const items = await fetchItems(g.baseUrl ?? API_BASE, args.ids, args.dataRequest, g, httpOptions(args, ctx));
         const failed = items.filter((i) => i.success !== 1).length;
         if (failed > 0) {
@@ -108,6 +113,7 @@ const definition = acceptGlobalArgs({
           dataRequest: args.dataRequest,
           store_items: items,
         });
+        ctx.logger.info("Stored {n} store items as {name}", { n: items.length, name: args.name });
         return { dataHandles: [handle] };
       },
     },

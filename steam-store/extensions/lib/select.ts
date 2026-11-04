@@ -125,11 +125,30 @@ export interface CellFormat {
   join?: string;
 }
 
-/** Render one value as a CSV cell string. */
+/**
+ * Neutralise a string cell a spreadsheet would run as a formula (CSV / formula
+ * injection, OWASP): one that starts with `=`, `+`, `-`, `@`, tab or CR gets a
+ * leading `'`. Game, developer and tag names are third-party text.
+ */
+export function neutraliseFormula(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
+/**
+ * Render one value as a CSV cell string. A string, or a list joined into one,
+ * is passed through {@link neutraliseFormula}; a number is not, so a negative
+ * number such as `-5` stays `-5`. Only the start of the cell matters, so list
+ * elements after the first are left as they are.
+ */
 export function formatCell(value: unknown, join: string, booleans: readonly [string, string]): string {
+  const text = renderCell(value, join, booleans);
+  return typeof value === "string" || Array.isArray(value) ? neutraliseFormula(text) : text;
+}
+
+function renderCell(value: unknown, join: string, booleans: readonly [string, string]): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "boolean") return value ? booleans[0] : booleans[1];
-  if (Array.isArray(value)) return value.map((v) => formatCell(v, join, booleans)).join(join);
+  if (Array.isArray(value)) return value.map((v) => renderCell(v, join, booleans)).join(join);
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }

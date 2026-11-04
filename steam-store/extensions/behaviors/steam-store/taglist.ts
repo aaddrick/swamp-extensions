@@ -57,6 +57,10 @@ const definition = acceptGlobalArgs({
         // table "unchanged" while our cached names are in another language.
         const usable = prev?.success && prev.data.language === g.language && !args.force ? prev.data : null;
 
+        ctx.logger.info("Fetching the tag list ({language}, cached hash {hash})", {
+          language: g.language,
+          hash: usable?.versionHash ?? "none",
+        });
         const url = buildQueryUrl(g.baseUrl ?? API_BASE, "IStoreService/GetTagList/v1/", {
           language: g.language,
           have_version_hash: usable?.versionHash,

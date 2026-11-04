@@ -195,7 +195,7 @@ injected fetch, asserting written-resource/file side effects, dedupe, chunking, 
    `select` type.
 5. Adversarial-review gate (mechanical checks first).
 6. Tests + fixtures → `deno test`; reproduce the mutation ledger.
-7. `swamp workflow validate find-op-games`.
+7. `swamp workflow validate @aaddrick/steam-store/find-op-games`.
 8. Live smoke test: **done 2026-11-03** (contract suite + `live-smoke` workflow; it found and fixed the
    global-args/strict-schema incompatibility, see api-notes). (opt-in later) `swamp extension push`.
 

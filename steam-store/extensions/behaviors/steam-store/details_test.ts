@@ -1,7 +1,6 @@
 // Tests for `@aaddrick/steam-store/details` (store.steampowered.com/api/appdetails).
-import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { clone, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assert, assertEquals, assertMatch, assertRejects } from "@std/assert";
+import { assertRejectsZod, assertZodError, clone, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { SteamHttpError, SteamResultError } from "../../lib/steam.ts";
 import { behavior as details } from "./details.ts";
 
@@ -16,20 +15,27 @@ Deno.test("details: method arguments are strict: a typo'd key is rejected, not s
     "price_overview",
   ]);
   // `filter:` (singular) would otherwise be dropped and fetch the full payload.
-  assertThrows(() => details.methods.get.arguments.parse({ appid: 10, filter: ["price_overview"] }));
-  assertThrows(() => details.methods.get.arguments.parse({ appid: 10, typo: 1 }));
+  assertZodError(
+    () => details.methods.get.arguments.parse({ appid: 10, filter: ["price_overview"] }),
+    { code: "unrecognized_keys", path: [], keys: ["filter"] },
+  );
+  assertZodError(() => details.methods.get.arguments.parse({ appid: 10, typo: 1 }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["typo"],
+  });
 });
 
 Deno.test("details.get: appid must be a single number (one app per request)", () => {
   const args = details.methods.get.arguments;
-  assertThrows(() => args.parse({ appid: [10, 20] }));
-  assertThrows(() => args.parse({ appid: "10,20" }));
-  assertThrows(() => args.parse({ appid: "10" }));
+  for (const appid of [[10, 20], "10,20", "10"]) {
+    assertZodError(() => args.parse({ appid }), { code: "invalid_type", path: ["appid"] });
+  }
 });
 
 Deno.test('details: cc must be exactly two letters ("usa" is rejected)', () => {
   assertEquals(details.globalArguments.parse({ cc: "gb" }).cc, "gb");
-  assertThrows(() => details.globalArguments.parse({ cc: "usa" }), ZodError, "cc");
+  assertZodError(() => details.globalArguments.parse({ cc: "usa" }), { code: "too_big", path: ["cc"] });
 });
 
 Deno.test("details.get: real captured appdetails stores the raw data block", async () => {
@@ -142,7 +148,10 @@ Deno.test("details.get: a malformed entry (success missing or a string) is a Zod
     edit(body["1145360"]);
     const { http, calls } = stubFetch({ [PATH]: () => body });
     const t = testContext({ globalArgs: G });
-    await assertRejects(() => details.methods.get.execute({ appid: 1145360, _http: http }, t.ctx), ZodError, "success");
+    await assertRejectsZod(() => details.methods.get.execute({ appid: 1145360, _http: http }, t.ctx), {
+      code: "invalid_type",
+      path: ["1145360", "success"],
+    });
     assertEquals(calls.length, 1, label);
     assertEquals(t.getWrittenResources(), [], label);
   }
@@ -193,4 +202,18 @@ Deno.test("details.get: fetchedAt is the ISO time of the run", async () => {
   assertMatch(fetchedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   const at = Date.parse(fetchedAt);
   assert(before <= at && at <= after, `fetchedAt ${fetchedAt} is outside the run (${before}..${after})`);
+});
+
+Deno.test("details.get: logs what it fetches and what it stored", async () => {
+  const { http } = stubFetch({ [PATH]: () => fixture("appdetails.json") });
+  // Non-default cc, l and two filters, so a hard-coded or default value in the log shows.
+  const t = testContext({ globalArgs: { cc: "gb", l: "german", baseUrl: STORE } });
+  await details.methods.get.execute({ appid: 1145360, filters: ["basic", "price_overview"], _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    [
+      "Fetching appdetails for appid {appid} (cc {cc}, l {l}, filters {filters})",
+      [{ appid: 1145360, cc: "gb", l: "german", filters: "basic,price_overview" }],
+    ],
+    ["Stored appdetails for appid {appid} as {instance}", [{ appid: 1145360, instance: "details-1145360" }]],
+  ]);
 });

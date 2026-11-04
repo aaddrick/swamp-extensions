@@ -55,6 +55,7 @@ const definition = acceptGlobalArgs({
       description: "Fetch the current player count; a nonexistent app is an error, not 0",
       arguments: GetArgsSchema,
       execute: async (args: GetArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
+        ctx.logger.info("Fetching the current player count for appid {appid}", { appid: args.appid });
         const url = buildQueryUrl(ctx.globalArgs.baseUrl ?? API_BASE, "ISteamUserStats/GetNumberOfCurrentPlayers/v1/", {
           appid: args.appid,
         });
@@ -84,6 +85,10 @@ const definition = acceptGlobalArgs({
           appid: args.appid,
           playerCount: response.player_count,
           fetchedAt: new Date().toISOString(),
+        });
+        ctx.logger.info("Stored {count} players for appid {appid}", {
+          appid: args.appid,
+          count: response.player_count,
         });
         return { dataHandles: [handle] };
       },

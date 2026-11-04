@@ -145,7 +145,8 @@ const definition = acceptGlobalArgs({
   },
   files: {
     csv: {
-      description: "Selected rows as RFC 4180 CSV (CRLF; fields with commas, quotes or newlines are quoted)",
+      description:
+        "Selected rows as RFC 4180 CSV (CRLF; fields with commas, quotes or newlines are quoted; text cells starting with = + - @ tab or CR get a leading ')",
       contentType: "text/csv",
       lifetime: "infinite",
       garbageCollection: 5,
@@ -160,6 +161,11 @@ const definition = acceptGlobalArgs({
         ctx: Ctx<GlobalArgs> & { readModelData: ReadModelData; createCelEnvironment: () => CelEnv },
       ): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
+        ctx.logger.info("Selecting rows from {catalog} (taglist {taglist}, selector {selector})", {
+          catalog: g.catalog,
+          taglist: g.taglist ?? "none",
+          selector: args.selector ?? "none",
+        });
 
         let tagNames: TagNames = {};
         if (g.taglist) {

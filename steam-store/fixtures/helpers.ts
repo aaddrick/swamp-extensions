@@ -8,7 +8,9 @@
  *
  * @module
  */
+import { AssertionError } from "@std/assert";
 import { createModelTestContext } from "@swamp-club/swamp-testing";
+import { ZodError } from "npm:zod@4";
 import type { HttpOptions } from "../extensions/lib/steam.ts";
 
 const FIXTURES = new URL("./", import.meta.url);
@@ -214,4 +216,80 @@ export function settlesWithin<T>(promise: Promise<T>, ms: number, what = "promis
 /** Deep clone. */
 export function clone<T>(v: T): T {
   return structuredClone(v);
+}
+
+/**
+ * One issue a {@link assertZodError} / {@link assertRejectsZod} call requires.
+ * Every given field must match the same issue: `code` exactly, `path` exactly
+ * (element by element), and for `unrecognized_keys` every name in `keys` must
+ * be among the issue's keys.
+ */
+export interface ZodIssueExpectation {
+  code?: string;
+  path?: PropertyKey[];
+  keys?: string[];
+}
+
+function describeIssues(err: ZodError): string {
+  return JSON.stringify(
+    err.issues.map((i) => ({ code: i.code, path: i.path, ...("keys" in i ? { keys: i.keys } : {}) })),
+  );
+}
+
+function issueMatches(issue: ZodError["issues"][number], want: ZodIssueExpectation): boolean {
+  if (want.code !== undefined && issue.code !== want.code) return false;
+  if (want.path !== undefined) {
+    if (issue.path.length !== want.path.length || issue.path.some((p, i) => p !== want.path![i])) return false;
+  }
+  if (want.keys !== undefined) {
+    const keys: unknown = (issue as { keys?: unknown }).keys;
+    if (!Array.isArray(keys) || want.keys.some((k) => !keys.includes(k))) return false;
+  }
+  return true;
+}
+
+function checkZodError(err: unknown, expected: ZodIssueExpectation[]): ZodError {
+  // Not `assertThrows(fn, ZodError)`: @std/assert only treats its second
+  // argument as an error class when `prototype instanceof Error`, and Zod 4's
+  // `ZodError.prototype` is not, so that form accepts any thrown value.
+  if (!(err instanceof ZodError) || !Array.isArray(err.issues)) {
+    const what = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    throw new AssertionError(`Expected a ZodError, got ${what}`);
+  }
+  if (err.issues.length === 0) throw new AssertionError("Expected a ZodError with issues, got none");
+  for (const want of expected) {
+    if (!err.issues.some((i) => issueMatches(i, want))) {
+      throw new AssertionError(`No ZodError issue matches ${JSON.stringify(want)}; issues: ${describeIssues(err)}`);
+    }
+  }
+  return err;
+}
+
+/**
+ * Assert that `fn` throws a real `ZodError` and, for each expectation, that
+ * one of its issues matches it. Returns the error.
+ */
+export function assertZodError(fn: () => unknown, ...expected: ZodIssueExpectation[]): ZodError {
+  try {
+    fn();
+  } catch (err) {
+    return checkZodError(err, expected);
+  }
+  throw new AssertionError("Expected a ZodError, but nothing was thrown");
+}
+
+/**
+ * Assert that `fn` rejects with a real `ZodError` and, for each expectation,
+ * that one of its issues matches it. Returns the error.
+ */
+export async function assertRejectsZod(
+  fn: () => PromiseLike<unknown>,
+  ...expected: ZodIssueExpectation[]
+): Promise<ZodError> {
+  try {
+    await fn();
+  } catch (err) {
+    return checkZodError(err, expected);
+  }
+  throw new AssertionError("Expected a ZodError rejection, but the promise resolved");
 }

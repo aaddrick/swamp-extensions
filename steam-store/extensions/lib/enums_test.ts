@@ -7,7 +7,7 @@ Deno.test("centsToDollars formats minor units and keeps absence distinct from fr
   assertEquals(centsToDollars(0), "0.00");
   assertEquals(centsToDollars(undefined), "");
   assertEquals(centsToDollars(""), "");
-  assertThrows(() => centsToDollars("abc"));
+  assertThrows(() => centsToDollars("abc"), Error, "Not a price in minor units");
 });
 
 Deno.test("parseCents parses 64-bit-as-string prices and rejects junk", () => {

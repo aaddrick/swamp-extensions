@@ -177,6 +177,11 @@ const definition = acceptGlobalArgs({
       /** Live-verified 2026-11-03; schema-verified offline on a captured page (see `docs/api-notes.md`). */
       execute: async (args: QueryArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
+        ctx.logger.info("Querying the catalog at start {start} ({count}/page, sort {sort})", {
+          start: args.start,
+          count: args.count,
+          sort: args.sort ?? "none",
+        });
         const input = buildQueryInput({ ...args, language: g.language, countryCode: g.countryCode });
         const raw = await callService(g.baseUrl ?? API_BASE, QUERY_PATH, input, httpOptions(args, ctx));
         const page = QueryPageSchema.parse(raw);
@@ -255,7 +260,10 @@ const definition = acceptGlobalArgs({
           highWater: prev?.highWater ?? 0,
         };
         const handles: Handle[] = [];
-        let metaHandle = await ctx.writeResource("scanMeta", SCAN_META, meta);
+        // The marker is first written once this run has stored a page (or reached the end). A run
+        // that fails before that leaves the previous marker as it was: the previous scan's pages are
+        // all still stored, so a complete scan must not be downgraded by a re-scan that stored nothing.
+        let metaHandle: Handle | undefined;
 
         const log = ctx.createFileWriter("scanLog", "scan-log");
         let page = args.fromPage;
@@ -290,6 +298,10 @@ const definition = acceptGlobalArgs({
             meta.totalMatchingRecords = total;
             meta.uniqueItems = uniqueItems;
             meta.updatedAt = now();
+            // The marker goes down straight after the page, before anything else that can fail: from
+            // here on the stored marker describes this run (incomplete), never an older complete scan
+            // sitting over a page written with new parameters.
+            metaHandle = await ctx.writeResource("scanMeta", SCAN_META, meta);
             const line = `${Math.min(start + args.count, total)}/${total} page ${page - 1}: ${kept.length} kept, ` +
               `dropped ${dropped.duplicate} dup / ${dropped.unsuccessful} failed / ${dropped.comingSoon} coming-soon`;
             await log.writeLine(line);
@@ -300,7 +312,6 @@ const definition = acceptGlobalArgs({
               kept: kept.length,
               dropped: dropped.duplicate + dropped.unsuccessful + dropped.comingSoon + dropped.noAppid,
             });
-            metaHandle = await ctx.writeResource("scanMeta", SCAN_META, meta);
             if (start + args.count >= total) {
               reachedEnd = true;
               break;
@@ -309,7 +320,12 @@ const definition = acceptGlobalArgs({
           }
 
           if (reachedEnd) {
-            // Pages past the end left over from an earlier, longer scan.
+            // Pages past the end left over from an earlier, longer scan. If this run stored no page,
+            // mark the scan incomplete first, so a failed delete cannot leave a "complete" marker
+            // over pages that are partly gone.
+            if (metaHandle === undefined && page < meta.highWater) {
+              metaHandle = await ctx.writeResource("scanMeta", SCAN_META, meta);
+            }
             for (let n = page; n < meta.highWater; n++) {
               if (!ctx.deleteResource) {
                 throw new Error("context.deleteResource is unavailable; cannot drop stale pages");
@@ -321,13 +337,28 @@ const definition = acceptGlobalArgs({
             meta.updatedAt = now();
             metaHandle = await ctx.writeResource("scanMeta", SCAN_META, meta);
             await log.writeLine(`complete: ${page} pages, ${uniqueItems} unique items`);
+            ctx.logger.info("Scan complete: {pages} pages, {uniqueItems} unique items", {
+              pages: page,
+              uniqueItems,
+            });
           } else {
             await log.writeLine(`stopped after maxPages at page ${page}; resume with fromPage=${page}`);
+            ctx.logger.info("Scan stopped after maxPages at page {page}; resume with fromPage={page}", { page });
           }
-        } finally {
-          handles.push(await log.finalize());
+        } catch (err) {
+          // Finalise the log on the error path too, but never let a finalise failure replace the
+          // error that stopped the scan.
+          try {
+            handles.push(await log.finalize());
+          } catch (finalizeErr) {
+            ctx.logger.warning("Could not finalize the scan log after an error: {error}", {
+              error: finalizeErr instanceof Error ? finalizeErr.message : String(finalizeErr),
+            });
+          }
+          throw err;
         }
-        handles.push(metaHandle);
+        handles.push(await log.finalize());
+        if (metaHandle) handles.push(metaHandle);
         return { dataHandles: handles };
       },
     },

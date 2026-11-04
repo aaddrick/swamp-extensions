@@ -18,6 +18,9 @@ behaviors:
   - steam-store/select.ts
 reports:
   - rows-summary.ts
+workflows:
+  - workflow-find-op-games.yaml
+  - workflow-live-smoke.yaml
 platforms:
   - linux-x86_64
   - linux-aarch64

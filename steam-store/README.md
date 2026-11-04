@@ -34,7 +34,8 @@ swamp behavior create @aaddrick/steam-store/items lookup
 swamp behavior run @aaddrick/steam-store/items get lookup \
   --input 'ids=[{"appid":1145360},{"bundleid":61368}]' --input 'dataRequest={"include_basic_info":true}'
 
-# Download header images
+# Download header images. Every image is held in memory until the last one is fetched (so a failed run writes
+# nothing), and `maxIds` (default 100) caps the ids per run; raise it with --input maxIds=N or split larger jobs.
 swamp behavior create @aaddrick/steam-store/media art
 swamp behavior run @aaddrick/steam-store/media download art \
   --input 'ids=[{"appid":1145360}]' --input 'assets=["header","library_capsule"]'
@@ -63,6 +64,11 @@ plus one boolean and one `<group>Tags` list per `tagGroups` entry.
 Fields the API did not return are `null` (never a made-up `0`). CEL cannot compare `null` with a number, so guard with
 `x != null && …` or set `onError: exclude`.
 
+The CSV is RFC 4180 (CRLF line endings; cells with commas, quotes or line breaks are quoted). Game, developer and tag
+names are third-party text, so a text cell that starts with `=`, `+`, `-`, `@`, a tab or a CR gets a leading `'` to stop
+spreadsheets running it as a formula (OWASP CSV injection). Number cells such as `-5` are left alone, and the `rows`
+resource keeps the values as returned.
+
 ## Example: Overwhelmingly Positive games with few reviews
 
 `workflows/workflow-find-op-games.yaml` rebuilds the original `steamstats` script on the toolkit. Its criteria are data
@@ -79,23 +85,36 @@ sortBy: [[percentPositive, desc], [reviewCount, desc]]
 ```
 
 ```sh
-swamp workflow run find-op-games --input maxReviews=2000   # ~15 minutes, ~136 requests
+swamp workflow run @aaddrick/steam-store/find-op-games --input maxReviews=2000   # ~15 minutes, ~136 requests
 ```
 
 Jobs: `taglist.sync` and `catalog.scan` in parallel → `select.select` → an `assert` gate that re-checks every output row
 rather than trusting the step's status. The CSV uses the original 18-column layout. Change the selector, tag groups or
 columns to ask a different question; no code changes are needed.
 
+## Bundled workflows
+
+Installing the extension also installs two workflows:
+
+- `@aaddrick/steam-store/find-op-games`: the example above.
+- `@aaddrick/steam-store/live-smoke`: runs every behavior method once against the live Steam API (keyless, read-only, 9
+  requests), then an `assert` gate re-checks each stored output. Run it after installing to confirm the extension works
+  against today's API. Its behavior instances are all named `smoke-*`.
+
+```sh
+swamp workflow run @aaddrick/steam-store/live-smoke
+```
+
 ## Development
 
 ```sh
 ~/.swamp/deno/deno task test   # no network, no env access
 ~/.swamp/deno/deno run --allow-read=. --allow-write=. --allow-run tools/mutation-ledger.ts
-swamp workflow validate find-op-games
+swamp workflow validate @aaddrick/steam-store/find-op-games
 
 # Opt-in, against the LIVE Steam API (keyless, read-only)
 ~/.swamp/deno/deno task test:live   # contract + drift suite, ~22 requests, ~95 s
-swamp workflow run live-smoke       # every behavior method once through swamp, then an assert gate
+swamp workflow run @aaddrick/steam-store/live-smoke   # every behavior method once through swamp, then an assert gate
 ```
 
 See [docs/testing-methodology.md](docs/testing-methodology.md) for the test rules, the mutation ledger and the live

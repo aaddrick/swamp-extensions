@@ -1,7 +1,6 @@
 // Tests for `@aaddrick/steam-store/categories` (IStoreBrowseService/GetStoreCategories).
-import { assert, assertEquals, assertMatch, assertRejects, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { clone, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assert, assertEquals, assertMatch, assertRejects } from "@std/assert";
+import { assertRejectsZod, assertZodError, clone, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { behavior as categories } from "./categories.ts";
 
 const API = "https://api.example.test";
@@ -19,7 +18,11 @@ function capturedCategory(id: number): Record<string, unknown> {
 
 Deno.test("categories: method arguments are strict: a typo'd key is rejected, not stripped", () => {
   assertEquals(categories.methods.sync.arguments.parse({}), {});
-  assertThrows(() => categories.methods.sync.arguments.parse({ typo: 1 }));
+  assertZodError(() => categories.methods.sync.arguments.parse({ typo: 1 }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["typo"],
+  });
 });
 
 Deno.test("categories.sync: real captured list → 72 entries keyed by id", async () => {
@@ -88,9 +91,13 @@ Deno.test("categories.sync: a malformed body (string categoryid) is a ZodError a
   const body = clone(CAPTURED);
   const target = body.response.categories.find((c) => c.categoryid === 2)!;
   target.categoryid = "2";
+  const index = body.response.categories.indexOf(target);
   const { http, calls } = stubFetch({ [PATH]: () => body });
   const t = testContext({ globalArgs: { language: "english", baseUrl: API } });
-  await assertRejects(() => categories.methods.sync.execute({ _http: http }, t.ctx), ZodError, "categoryid");
+  await assertRejectsZod(() => categories.methods.sync.execute({ _http: http }, t.ctx), {
+    code: "invalid_type",
+    path: ["categories", index, "categoryid"],
+  });
   assertEquals(calls.length, 1);
   assertEquals(t.getWrittenResources(), []);
 });
@@ -130,4 +137,14 @@ Deno.test("categories.sync: fetchedAt is the ISO time of the run", async () => {
   assertMatch(fetchedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   const at = Date.parse(fetchedAt);
   assert(before <= at && at <= after, `fetchedAt ${fetchedAt} is outside the run (${before}..${after})`);
+});
+
+Deno.test("categories.sync: logs what it fetches and what it stored", async () => {
+  const { http } = stubFetch({ [PATH]: () => fixture("categories.json") });
+  const t = testContext({ globalArgs: { language: "german", baseUrl: API } });
+  await categories.methods.sync.execute({ _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching store categories ({language})", [{ language: "german" }]],
+    ["Stored {count} categories ({language})", [{ count: 72, language: "german" }]],
+  ]);
 });

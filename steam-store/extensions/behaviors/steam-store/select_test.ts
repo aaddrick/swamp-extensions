@@ -1,6 +1,5 @@
-import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
-import { z } from "npm:zod@4";
-import { clone, fixture, fixtureResponse, type Rec, testContext } from "../../../fixtures/helpers.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
+import { assertZodError, clone, fixture, fixtureResponse, type Rec, testContext } from "../../../fixtures/helpers.ts";
 import { DROP, KEEP, PHANTOM } from "../../../fixtures/near-miss.ts";
 import { behavior } from "./select.ts";
 
@@ -251,9 +250,17 @@ Deno.test("dedupe key is (item_type, id): an app and a package sharing id 7 are 
 Deno.test("select args are strict: a misspelt key is rejected, not stripped", () => {
   const schema = behavior.methods.select.arguments;
   // `selecter` would otherwise be dropped silently and every row kept.
-  assertThrows(() => schema.parse({ selecter: "reviewScore == 9" }), z.ZodError, "selecter");
+  assertZodError(() => schema.parse({ selecter: "reviewScore == 9" }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["selecter"],
+  });
   // Column objects are strict too: `heder` is not `header`.
-  assertThrows(() => schema.parse({ columns: [{ field: "appid", heder: "id" }] }), z.ZodError, "heder");
+  assertZodError(() => schema.parse({ columns: [{ field: "appid", heder: "id" }] }), {
+    code: "unrecognized_keys",
+    path: ["columns", 0],
+    keys: ["heder"],
+  });
   // The correctly spelt arguments parse.
   assertEquals(schema.parse({ selector: "reviewScore == 9" }).selector, "reviewScore == 9");
   assertEquals(schema.parse({ columns: [{ field: "appid", header: "id" }] }).columns, [{
@@ -295,4 +302,34 @@ Deno.test("writeRows false: the CSV is written but no rows resource", async () =
 Deno.test("a malformed selector fails the run before anything is written", async () => {
   // The CEL parser's ParseError (an Error subclass) is not caught or rewrapped.
   await rejectsWritingNothing({ selector: "reviewScore ==" }, scan([ALL]), "Unexpected token");
+});
+
+Deno.test("logs what it selects from on entry, then what it selected", async () => {
+  const { t, done } = run({ selector: "reviewScore == 8" }, scan([ALL]));
+  await done;
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    [
+      "Selecting rows from {catalog} (taglist {taglist}, selector {selector})",
+      [{ catalog: "cat", taglist: "tags", selector: "reviewScore == 8" }],
+    ],
+    ["Selected {kept} of {total} rows from {source}{pages}", [{
+      kept: 2,
+      total: ALL.length,
+      source: "scan",
+      pages: " (1 pages)",
+    }]],
+  ]);
+});
+
+Deno.test("CSV neutralises a formula-like game name; numeric cells are left alone", async () => {
+  // A third-party name starting with "=" (hand-edited from the captured near-miss item).
+  const item = { ...KEEP[0], name: '=HYPERLINK("http://evil.example","x")' };
+  const { t, done } = run({ columns: ["appid", "name", "reviewCount"] }, scan([[item]]));
+  await done;
+  assertEquals(
+    t.getWrittenFiles()[0].text!,
+    `appid,name,reviewCount\r\n9001,"'=HYPERLINK(""http://evil.example"",""x"")",1999\r\n`,
+  );
+  // The rows resource keeps the name as Steam returned it; only the CSV cell is neutralised.
+  assertEquals((t.getWrittenResources()[0].data.rows as Array<{ name: string }>)[0].name, item.name);
 });

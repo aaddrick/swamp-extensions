@@ -65,18 +65,19 @@ captures.
 
 ## Unverified (carried forward)
 
-| Item                                                  | Status                                                                                                                                                  |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `review_score` 1 and 2 labels                         | not observed                                                                                                                                            |
-| `item_type` 3, app `type` 12                          | seen/assumed, meaning unknown                                                                                                                           |
-| `steam_deck_compat_category` names                    | from the reference script's mapping, not checked against store pages                                                                                    |
-| `steam_os/frame/machine_compat_category` scales       | unknown                                                                                                                                                 |
-| `content_descriptorids` names                         | Valve's standard set from the store UI; no API returns them                                                                                             |
-| `elanguage` mapping                                   | partly unverified                                                                                                                                       |
-| Query filters beyond `type_filters` / `released_only` | likely exist; untested, not exposed                                                                                                                     |
-| GetItems batch ceiling                                | unverified                                                                                                                                              |
-| Rate limits (all endpoints)                           | none hit at ~1 req / 5 s, nor by the live suite (22 requests ≥ 3 s apart) or the smoke workflow (9 requests, mostly in parallel); actual limits unknown |
-| GetStoreCategories `type` group labels                | all four values captured; the meanings (store section / player modes / features / controller) are inferred from the names                               |
+| Item                                                  | Status                                                                                                                                                                                                  |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `review_score` 1 and 2 labels                         | not observed                                                                                                                                                                                            |
+| `item_type` 3, app `type` 12                          | seen/assumed, meaning unknown                                                                                                                                                                           |
+| `steam_deck_compat_category` names                    | from the reference script's mapping, not checked against store pages                                                                                                                                    |
+| `steam_os/frame/machine_compat_category` scales       | unknown                                                                                                                                                                                                 |
+| `content_descriptorids` names                         | Valve's standard set from the store UI; no API returns them                                                                                                                                             |
+| `elanguage` mapping                                   | partly unverified                                                                                                                                                                                       |
+| Query filters beyond `type_filters` / `released_only` | likely exist; untested, not exposed                                                                                                                                                                     |
+| GetItems batch ceiling                                | unverified                                                                                                                                                                                              |
+| Rate limits (all endpoints)                           | none hit at ~1 req / 5 s, nor by the live suite (22 requests ≥ 3 s apart) or the smoke workflow (9 requests, mostly in parallel); actual limits unknown                                                 |
+| GetStoreCategories `type` group labels                | all four values captured; the meanings (store section / player modes / features / controller) are inferred from the names                                                                               |
+| Asset CDN 403 for a missing file                      | assumed, not observed: `media` records a CDN 403 as missing like a 404 ("Akamai answers some missing paths with 403"), but only a 200 was seen live; the offline tests use hand-written 403/404 answers |
 
 ### Settled 2026-11-03 (moved out of the table above)
 

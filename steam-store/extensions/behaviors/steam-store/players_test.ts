@@ -1,7 +1,14 @@
 // Tests for `@aaddrick/steam-store/players` (ISteamUserStats/GetNumberOfCurrentPlayers).
-import { assert, assertEquals, assertInstanceOf, assertMatch, assertRejects, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { clone, fixture, json, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assert, assertEquals, assertInstanceOf, assertMatch, assertRejects } from "@std/assert";
+import {
+  assertRejectsZod,
+  assertZodError,
+  clone,
+  fixture,
+  json,
+  stubFetch,
+  testContext,
+} from "../../../fixtures/helpers.ts";
 import { SteamHttpError, SteamResultError, SteamRetryExhaustedError } from "../../lib/steam.ts";
 import { behavior as players } from "./players.ts";
 
@@ -10,14 +17,18 @@ const PLAYERS = "/ISteamUserStats/GetNumberOfCurrentPlayers/v1/";
 
 Deno.test("players: method arguments are strict: a typo'd key is rejected, not stripped", () => {
   assertEquals(players.methods.get.arguments.parse({ appid: 570 }), { appid: 570 });
-  assertThrows(() => players.methods.get.arguments.parse({ appid: 570, typo: 1 }));
+  assertZodError(() => players.methods.get.arguments.parse({ appid: 570, typo: 1 }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["typo"],
+  });
 });
 
 Deno.test("players.get: appid must be positive (0 and -1 are rejected)", () => {
   const args = players.methods.get.arguments;
   assertEquals(args.parse({ appid: 1 }), { appid: 1 });
-  assertThrows(() => args.parse({ appid: 0 }), ZodError, "appid");
-  assertThrows(() => args.parse({ appid: -1 }), ZodError, "appid");
+  assertZodError(() => args.parse({ appid: 0 }), { code: "too_small", path: ["appid"] });
+  assertZodError(() => args.parse({ appid: -1 }), { code: "too_small", path: ["appid"] });
 });
 
 Deno.test("players.get: real 200 response stores the count", async () => {
@@ -127,16 +138,15 @@ Deno.test("players.get: HTTP 200 with a non-OK result is an error carrying that 
 
 Deno.test("players.get: a malformed 200 body (negative or string player_count) is a ZodError, nothing written", async () => {
   // Derived from the capture: players.json with `player_count` changed.
-  for (const bad of [-1, "320905"]) {
+  for (const [bad, code] of [[-1, "too_small"], ["320905", "invalid_type"]] as const) {
     const body = clone(fixture<{ response: Record<string, unknown> }>("players.json"));
     body.response.player_count = bad;
     const { http, calls } = stubFetch({ [PLAYERS]: () => body });
     const t = testContext({ globalArgs: { baseUrl: API } });
-    await assertRejects(
-      () => players.methods.get.execute({ appid: 570, _http: http }, t.ctx),
-      ZodError,
-      "player_count",
-    );
+    await assertRejectsZod(() => players.methods.get.execute({ appid: 570, _http: http }, t.ctx), {
+      code,
+      path: ["player_count"],
+    });
     assertEquals(calls.length, 1, `player_count ${JSON.stringify(bad)}`);
     assertEquals(t.getWrittenResources(), [], `player_count ${JSON.stringify(bad)}`);
   }
@@ -193,4 +203,14 @@ Deno.test("players.get: fetchedAt is the ISO time of the run", async () => {
   assertMatch(fetchedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
   const at = Date.parse(fetchedAt);
   assert(before <= at && at <= after, `fetchedAt ${fetchedAt} is outside the run (${before}..${after})`);
+});
+
+Deno.test("players.get: logs what it fetches and the count it stored", async () => {
+  const { http } = stubFetch({ [PLAYERS]: () => fixture("players.json") });
+  const t = testContext({ globalArgs: { baseUrl: API } });
+  await players.methods.get.execute({ appid: 570, _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching the current player count for appid {appid}", [{ appid: 570 }]],
+    ["Stored {count} players for appid {appid}", [{ count: 320905, appid: 570 }]],
+  ]);
 });

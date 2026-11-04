@@ -60,6 +60,12 @@ const definition = acceptGlobalArgs({
       arguments: GetArgsSchema,
       execute: async (args: GetArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
+        ctx.logger.info("Fetching appdetails for appid {appid} (cc {cc}, l {l}, filters {filters})", {
+          appid: args.appid,
+          cc: g.cc,
+          l: g.l,
+          filters: args.filters?.join(",") ?? "none",
+        });
         const url = buildQueryUrl(g.baseUrl ?? STORE_BASE, "api/appdetails", {
           appids: args.appid,
           cc: g.cc,
@@ -79,6 +85,10 @@ const definition = acceptGlobalArgs({
           filters: args.filters ?? null,
           fetchedAt: new Date().toISOString(),
           data: entry.data ?? null,
+        });
+        ctx.logger.info("Stored appdetails for appid {appid} as {instance}", {
+          appid: args.appid,
+          instance: `details-${args.appid}`,
         });
         return { dataHandles: [handle] };
       },

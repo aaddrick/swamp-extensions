@@ -1,6 +1,15 @@
-import { assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { clone, fixture, fixtureResponse, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assertEquals, assertRejects } from "@std/assert";
+import {
+  assertRejectsZod,
+  assertZodError,
+  clone,
+  fixture,
+  fixtureResponse,
+  json,
+  stubFetch,
+  testContext,
+} from "../../../fixtures/helpers.ts";
+import { SteamHttpError } from "../../lib/steam.ts";
 import { behavior, TAGLIST_INSTANCE } from "./taglist.ts";
 
 const G = { language: "english", baseUrl: "https://api.example.test" };
@@ -84,7 +93,11 @@ Deno.test("sync: a non-default language is sent and stored, and its hash is reus
 
 Deno.test("sync arguments reject unknown keys (strict)", () => {
   assertEquals(behavior.methods.sync.arguments.parse({}), { force: false });
-  assertThrows(() => behavior.methods.sync.arguments.parse({ force: true, froce: true }), ZodError, "froce");
+  assertZodError(() => behavior.methods.sync.arguments.parse({ force: true, froce: true }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["froce"],
+  });
 });
 
 Deno.test("a tag list without version_hash is a ZodError, not an unchanged answer", async () => {
@@ -93,6 +106,68 @@ Deno.test("a tag list without version_hash is a ZodError, not an unchanged answe
   delete body.response.version_hash;
   const { http } = stubFetch({ "/IStoreService/GetTagList/v1/": () => body });
   const t = testContext({ globalArgs: G, storedResources: { [TAGLIST_INSTANCE]: cached() } });
-  await assertRejects(() => behavior.methods.sync.execute({ force: false, _http: http }, t.ctx), ZodError);
+  await assertRejectsZod(() => behavior.methods.sync.execute({ force: false, _http: http }, t.ctx), {
+    // Zod 4 reports the union by the branch that got furthest: the strict "unchanged" `{}`
+    // rejects `tags`. That is the right reason: a body with tags but no hash is not "unchanged".
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["tags"],
+  });
   assertEquals(t.getWrittenResources(), []);
+});
+
+Deno.test("sync: logs what it requests on entry, before the request, and the outcome", async () => {
+  // No cache: the entry log says so, then the stored table is logged.
+  const full = stubFetch({ "/IStoreService/GetTagList/v1/": () => FULL });
+  const t1 = testContext({ globalArgs: G });
+  await behavior.methods.sync.execute({ force: false, _http: full.http }, t1.ctx);
+  assertEquals(t1.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching the tag list ({language}, cached hash {hash})", [{ language: "english", hash: "none" }]],
+    ["Stored {count} tags (hash {hash})", [{ count: 446, hash: HASH }]],
+  ]);
+
+  // A usable cache: the entry log carries the hash that is sent, then "unchanged".
+  const empty = stubFetch({ "/IStoreService/GetTagList/v1/": () => EMPTY });
+  const t2 = testContext({ globalArgs: G, storedResources: { [TAGLIST_INSTANCE]: cached() } });
+  await behavior.methods.sync.execute({ force: false, _http: empty.http }, t2.ctx);
+  assertEquals(t2.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching the tag list ({language}, cached hash {hash})", [{ language: "english", hash: HASH }]],
+    ["Tag list unchanged (hash {hash}); keeping {count} cached tags", [{ hash: HASH, count: 1 }]],
+  ]);
+
+  // A non-retryable 400: the entry log is already there when the request fails.
+  const failing = stubFetch({ "/IStoreService/GetTagList/v1/": () => json({}, 400) });
+  const t3 = testContext({ globalArgs: { ...G, language: "german" } });
+  await assertRejects(
+    () => behavior.methods.sync.execute({ force: false, _http: failing.http }, t3.ctx),
+    SteamHttpError,
+  );
+  assertEquals(t3.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching the tag list ({language}, cached hash {hash})", [{ language: "german", hash: "none" }]],
+  ]);
+});
+
+Deno.test("sync: the entry log says hash none when the stored hash is not sent (other language, force)", async () => {
+  // A stored table exists and parses in both cases, but its hash is not usable: the log must describe
+  // the request actually sent (no have_version_hash), not the stored table.
+  for (
+    const [label, globals, force] of [
+      ["stored table in another language", G, false],
+      ["force", G, true],
+    ] as const
+  ) {
+    const { http, calls } = stubFetch({ "/IStoreService/GetTagList/v1/": () => FULL });
+    const stored = label === "force" ? cached() : cached("french");
+    const t = testContext({ globalArgs: globals, storedResources: { [TAGLIST_INSTANCE]: stored } });
+    await behavior.methods.sync.execute({ force, _http: http }, t.ctx);
+    assertEquals(calls[0].url.searchParams.has("have_version_hash"), false, label);
+    assertEquals(
+      t.getLogsByLevel("info").map((l) => [l.message, l.args]),
+      [
+        ["Fetching the tag list ({language}, cached hash {hash})", [{ language: "english", hash: "none" }]],
+        ["Stored {count} tags (hash {hash})", [{ count: 446, hash: HASH }]],
+      ],
+      label,
+    );
+  }
 });

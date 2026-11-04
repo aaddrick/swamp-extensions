@@ -1,7 +1,7 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import { createModelTestContext } from "@swamp-club/swamp-testing";
 import { type Row, toRow } from "./rows.ts";
-import { applyTagGroups, csvField, project, selectRows, sortRows, toCsv } from "./select.ts";
+import { applyTagGroups, csvField, formatCell, project, selectRows, sortRows, toCsv } from "./select.ts";
 
 const cel = createModelTestContext().context.createCelEnvironment();
 const pred = (expr: string) => {
@@ -120,4 +120,48 @@ Deno.test("CSV quotes commas, quotes and embedded newlines; CRLF records", () =>
   assertEquals(csvField("a\rb"), '"a\rb"');
   assertEquals(csvField("plain"), "plain");
   assertEquals(toCsv(["a", "b"], [["1, 2", "x"]]), 'a,b\r\n"1, 2",x\r\n');
+});
+
+Deno.test("CSV formula injection: string cells starting with = + - @ tab or CR get a leading quote", () => {
+  const f = (v: unknown) => formatCell(v, ", ", ["true", "false"]);
+  for (const lead of ["=", "+", "-", "@", "\t", "\r"]) {
+    assertEquals(f(`${lead}HYPERLINK("http://x")`), `'${lead}HYPERLINK("http://x")`, JSON.stringify(lead));
+  }
+  // The character only matters at the start of the cell.
+  assertEquals(f("Half-Life 2"), "Half-Life 2");
+  assertEquals(f("a=b"), "a=b");
+  assertEquals(f(" =1"), " =1");
+  // A list is one cell: neutralised when the joined text starts with a trigger, elements after the first untouched.
+  assertEquals(f(["@dev", "-pub"]), "'@dev, -pub");
+  assertEquals(f(["Valve", "-pub"]), "Valve, -pub");
+});
+
+Deno.test("CSV formula injection: an empty string cell stays empty", () => {
+  const f = (v: unknown) => formatCell(v, ", ", ["true", "false"]);
+  // "" has no leading trigger: it must not become "'" (a visible stray quote in every empty cell).
+  assertEquals([f(""), f([]), f(null), f(undefined)], ["", "", "", ""]);
+});
+
+Deno.test("CSV formula injection: boolean labels are not neutralised (pins current behavior)", () => {
+  // The labels come from the `booleans` format option the operator configures, not from Steam data,
+  // so a boolean cell is written exactly as configured, formula-like or not. Only third-party text
+  // (string cells and joined lists) is neutralised. A boolean inside a list is part of a joined
+  // list cell, so the list rule applies to it.
+  const f = (v: unknown) => formatCell(v, ", ", ["=Yes", "-"]);
+  assertEquals([f(true), f(false)], ["=Yes", "-"]);
+  assertEquals(f([true, false]), "'=Yes, -");
+  const { records } = project([{ appid: 1, mac: true, windows: false } as unknown as Row], undefined, {
+    booleans: ["+1", "@no"],
+  });
+  assertEquals(records, [["1", "+1", "@no"]]);
+});
+
+Deno.test("CSV formula injection: numbers (negative too) are not neutralised, strings that look numeric are", () => {
+  const f = (v: unknown) => formatCell(v, ", ", ["true", "false"]);
+  assertEquals([f(-5), f(-0.5), f(5), f(0)], ["-5", "-0.5", "5", "0"]);
+  assertEquals(f("-5"), "'-5");
+  // End to end through project + toCsv: the neutralised cell is still RFC 4180 quoted where needed.
+  const r = { appid: 1, name: '=cmd|" /C calc"!A0', discountPct: -5 } as unknown as Row;
+  const { header, records } = project([r], undefined);
+  assertEquals(toCsv(header, records), `appid,name,discountPct\r\n1,"'=cmd|"" /C calc""!A0",-5\r\n`);
 });

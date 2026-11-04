@@ -55,6 +55,7 @@ const definition = acceptGlobalArgs({
       arguments: z.strictObject({}),
       execute: async (args: HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
+        ctx.logger.info("Fetching store categories ({language})", { language: g.language });
         const raw = await callService(
           g.baseUrl ?? API_BASE,
           "IStoreBrowseService/GetStoreCategories/v1/",
@@ -77,6 +78,7 @@ const definition = acceptGlobalArgs({
           count: categories.length,
           byId,
         });
+        ctx.logger.info("Stored {count} categories ({language})", { count: categories.length, language: g.language });
         return { dataHandles: [handle] };
       },
     },

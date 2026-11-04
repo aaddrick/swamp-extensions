@@ -1,6 +1,16 @@
-import { assert, assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { type Call, clone, fixture, fixtureResponse, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assert, assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
+import {
+  assertRejectsZod,
+  assertZodError,
+  type Call,
+  clone,
+  fixture,
+  fixtureResponse,
+  json,
+  stubFetch,
+  testContext,
+} from "../../../fixtures/helpers.ts";
+import { SteamHttpError } from "../../lib/steam.ts";
 import { SCAN_DEFAULT_DATA_REQUEST } from "../../lib/args.ts";
 import { behavior, buildQueryInput, pageInstance, SCAN_META } from "./catalog.ts";
 
@@ -109,28 +119,28 @@ Deno.test("query and scan arguments reject unknown keys (strict), at method and 
   behavior.methods.query.arguments.parse(validQuery);
   behavior.methods.scan.arguments.parse(validScan);
   // A misspelt method-level key is rejected, not stripped.
-  assertThrows(
+  const unknown = (path: string[], key: string) => ({ code: "unrecognized_keys", path, keys: [key] });
+  assertZodError(
     () => behavior.methods.query.arguments.parse({ ...validQuery, typefilters: {} }),
-    ZodError,
-    "typefilters",
+    unknown([], "typefilters"),
   );
-  assertThrows(() => behavior.methods.scan.arguments.parse({ ...validScan, typefilters: {} }), ZodError, "typefilters");
-  assertThrows(() => behavior.methods.scan.arguments.parse({ ...validScan, max_pages: 1 }), ZodError, "max_pages");
+  assertZodError(
+    () => behavior.methods.scan.arguments.parse({ ...validScan, typefilters: {} }),
+    unknown([], "typefilters"),
+  );
+  assertZodError(() => behavior.methods.scan.arguments.parse({ ...validScan, max_pages: 1 }), unknown([], "max_pages"));
   // Nested: a misspelt type_filters flag would otherwise mean "no filter".
-  assertThrows(
+  assertZodError(
     () => behavior.methods.query.arguments.parse({ ...validQuery, typeFilters: { include_game: true } }),
-    ZodError,
-    "include_game",
+    unknown(["typeFilters"], "include_game"),
   );
-  assertThrows(
+  assertZodError(
     () => behavior.methods.scan.arguments.parse({ ...validScan, typeFilters: { include_game: true } }),
-    ZodError,
-    "include_game",
+    unknown(["typeFilters"], "include_game"),
   );
-  assertThrows(
+  assertZodError(
     () => behavior.methods.query.arguments.parse({ ...validQuery, dataRequest: { include_review: true } }),
-    ZodError,
-    "include_review",
+    unknown(["dataRequest"], "include_review"),
   );
   assertEquals(
     behavior.methods.query.arguments.parse({ ...validQuery, typeFilters: { include_games: true } }).typeFilters,
@@ -141,8 +151,11 @@ Deno.test("query and scan arguments reject unknown keys (strict), at method and 
 Deno.test("count: 1000 is accepted, 1001 is rejected by the schema (not clamped)", () => {
   assertEquals(behavior.methods.query.arguments.parse({ ...validQuery, count: 1000 }).count, 1000);
   assertEquals(behavior.methods.scan.arguments.parse({ count: 1000 }).count, 1000);
-  assertThrows(() => behavior.methods.query.arguments.parse({ ...validQuery, count: 1001 }), ZodError);
-  assertThrows(() => behavior.methods.scan.arguments.parse({ count: 1001 }), ZodError);
+  assertZodError(() => behavior.methods.query.arguments.parse({ ...validQuery, count: 1001 }), {
+    code: "too_big",
+    path: ["count"],
+  });
+  assertZodError(() => behavior.methods.scan.arguments.parse({ count: 1001 }), { code: "too_big", path: ["count"] });
 });
 
 Deno.test("scan: pages until the reported total, dedupes, drops failures and coming-soon, marks complete", async () => {
@@ -223,7 +236,10 @@ Deno.test("scan: an item with review_score above 9 fails validation and nothing 
   list[1].reviews = { summary_filtered: { review_count: 10, percent_positive: 100, review_score: 10 } };
   const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(list) });
   const t = testContext({ globalArgs: G });
-  await assertRejects(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), ZodError);
+  await assertRejectsZod(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), {
+    code: "too_big",
+    path: ["store_items", 1, "reviews", "summary_filtered", "review_score"],
+  });
   assertEquals(t.getWrittenResources().filter((w) => w.specName === "page"), []);
   // Score 9 is the top of the scale and passes.
   list[1].reviews = { summary_filtered: { review_count: 10, percent_positive: 100, review_score: 9 } };
@@ -262,7 +278,10 @@ Deno.test("scan: a page that fails validation is not written; earlier pages and 
     "/IStoreQueryService/Query/v1/": [good, () => ({ response: { metadata: { total_matching_records: "six" } } })],
   });
   const t = testContext({ globalArgs: G });
-  await assertRejects(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), ZodError);
+  await assertRejectsZod(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), {
+    code: "invalid_type",
+    path: ["metadata", "total_matching_records"],
+  });
   assertEquals(t.getWrittenResources().filter((w) => w.specName === "page").map((w) => w.name), ["page-0000"]);
   const meta = t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
   assertEquals([meta.complete, meta.pages], [false, 1]);
@@ -330,11 +349,10 @@ Deno.test("query: a malformed response is a ZodError and nothing is written", as
     "/IStoreQueryService/Query/v1/": () => ({ response: { metadata: { total_matching_records: "six" } } }),
   });
   const t = testContext({ globalArgs: G });
-  await assertRejects(
-    () => behavior.methods.query.execute({ ...validQuery, _http: http }, t.ctx),
-    ZodError,
-    "total_matching_records",
-  );
+  await assertRejectsZod(() => behavior.methods.query.execute({ ...validQuery, _http: http }, t.ctx), {
+    code: "invalid_type",
+    path: ["metadata", "total_matching_records"],
+  });
   assertEquals(t.getWrittenResources(), []);
 });
 
@@ -454,4 +472,396 @@ Deno.test("scan: cancelling during the between-page delay stops the scan without
   assertEquals(t.getWrittenResources().filter((w) => w.specName === "page").map((w) => w.name), ["page-0000"]);
   const meta = t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
   assertEquals([meta.complete, meta.pages], [false, 1]);
+});
+
+/** A finished 2-page scan of `list` (count 2): its stored marker (complete) and pages. */
+async function completeScan(list: Item[]) {
+  const s = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(list) });
+  const t = testContext({ globalArgs: G });
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: s.http }, t.ctx);
+  const stored: Record<string, Record<string, unknown>> = {};
+  for (const w of t.getWrittenResources()) {
+    if (w.specName === "page" || w.name === SCAN_META) stored[w.name] = w.data;
+  }
+  assertEquals([stored[SCAN_META].complete, stored[SCAN_META].pages], [true, 2]);
+  return stored;
+}
+
+Deno.test("scan: a re-scan that fails on its first page leaves a complete marker unchanged", async () => {
+  const stored = await completeScan(items(4));
+  for (const fromPage of [0, 1]) {
+    // A non-retryable 400 on the first page this run fetches.
+    const { http, calls } = stubFetch({ "/IStoreQueryService/Query/v1/": () => json({}, 400) });
+    const t = testContext({ globalArgs: G, storedResources: clone(stored) });
+    await assertRejects(
+      () => behavior.methods.scan.execute({ ...scanDefaults, fromPage, _http: http }, t.ctx),
+      SteamHttpError,
+    );
+    assertEquals(calls.length, 1);
+    // No marker write at all: the stored one (complete, 2 pages) is what `select` still sees.
+    assertEquals(t.getWrittenResources(), [], `fromPage ${fromPage}`);
+    assertEquals(t.getDeletedResources(), []);
+  }
+});
+
+/**
+ * Record marker writes and page deletes in one ordered list. The harness keeps the written object by
+ * reference and the scan keeps updating its marker object, so each marker is snapshotted as written.
+ * `failPageWrite` / `failDelete` make the first such call reject (after recording the attempt).
+ */
+function recordEvents(t: ReturnType<typeof testContext>, opts: { failPageWrite?: Error; failDelete?: Error } = {}) {
+  const events: Array<
+    { op: "write"; spec: string; name: string; data: Record<string, unknown> } | { op: "delete"; name: string }
+  > = [];
+  const write = t.ctx.writeResource.bind(t.ctx);
+  const del = t.ctx.deleteResource.bind(t.ctx);
+  let deletes = 0;
+  // deno-lint-ignore no-explicit-any
+  const ctx = t.ctx as any;
+  ctx.writeResource = (spec: string, name: string, data: Record<string, unknown>) => {
+    events.push({ op: "write", spec, name, data: clone(data) });
+    if (spec === "page" && opts.failPageWrite) return Promise.reject(opts.failPageWrite);
+    return write(spec, name, data);
+  };
+  ctx.deleteResource = (name: string) => {
+    events.push({ op: "delete", name });
+    if (opts.failDelete && deletes++ === 0) return Promise.reject(opts.failDelete);
+    return del(name);
+  };
+  const metas = () =>
+    events.flatMap((e) => (e.op === "write" && e.spec === "scanMeta" ? [e.data] : [] as Record<string, unknown>[]));
+  return { events, metas };
+}
+
+Deno.test("scan: a re-scan whose first page is the end marks the scan incomplete before deleting stale pages", async () => {
+  const stored = await completeScan(items(4));
+  const END = fixture<{ response: Record<string, unknown> }>("query_end.json").response;
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: END }) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  const { events, metas } = recordEvents(t);
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx);
+  assertEquals(t.getDeletedResources(), [pageInstance(0), pageInstance(1)]);
+  assertEquals(metas().map((m) => [m.complete, m.pages, m.highWater]), [[false, 0, 2], [true, 0, 0]]);
+  // Order is the point: the incomplete marker lands before the first delete, the complete one after the last.
+  assertEquals(
+    events.map((e) => e.op === "delete" ? `delete ${e.name}` : `${e.spec} complete=${e.data.complete}`),
+    ["scanMeta complete=false", "delete page-0000", "delete page-0001", "scanMeta complete=true"],
+  );
+});
+
+Deno.test("scan: a stale-page delete that fails leaves an incomplete marker with the old highWater", async () => {
+  const stored = await completeScan(items(4));
+  const END = fixture<{ response: Record<string, unknown> }>("query_end.json").response;
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: END }) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  const boom = new Error("delete broke");
+  const { events, metas } = recordEvents(t, { failDelete: boom });
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx),
+    Error,
+    "delete broke",
+  );
+  assertEquals(events.filter((e) => e.op === "delete").map((e) => e.name), [pageInstance(0)]);
+  // The last marker written says incomplete and still covers both old pages (highWater 2), so a later
+  // scan knows they may be there and `select` refuses the partial data.
+  const last = metas().at(-1);
+  assert(last, "no marker was written before the failing delete");
+  assertEquals([last.complete, last.pages, last.highWater], [false, 0, 2]);
+  assertEquals(t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data.complete, false);
+});
+
+Deno.test("scan: a re-scan whose first page write fails writes no marker over a complete one", async () => {
+  const stored = await completeScan(items(4));
+  const { http, calls } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(4)) });
+  const t = testContext({ globalArgs: G, storedResources: clone(stored) });
+  const { events } = recordEvents(t, { failPageWrite: new Error("page write broke") });
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx),
+    Error,
+    "page write broke",
+  );
+  assertEquals(calls.length, 1);
+  // The page write was attempted, and nothing else: no scanMeta write, so the stored complete marker stands.
+  assertEquals(events.map((e) => e.op === "write" ? [e.spec, e.name] : ["delete", e.name]), [["page", "page-0000"]]);
+  assertEquals(t.getWrittenResources().filter((w) => w.specName === "scanMeta"), []);
+  assertEquals(t.getDeletedResources(), []);
+});
+
+Deno.test("scan: returns the page handles, the log handle and the final marker handle", async () => {
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(4)) });
+  const t = testContext({ globalArgs: G });
+  const result = await behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx);
+  const written = t.getWrittenResources();
+  const pages = written.filter((w) => w.specName === "page").map((w) => w.handle);
+  const log = t.getWrittenFiles().filter((f) => f.specName === "scanLog").map((f) => f.handle);
+  const lastMeta = written.filter((w) => w.name === SCAN_META).at(-1)!.handle;
+  assertEquals(pages.length, 2);
+  assertEquals(log.length, 1);
+  assertEquals(result.dataHandles, [...pages, ...log, lastMeta]);
+});
+
+/** Make the scan log's `finalize` throw; returns the context. */
+function failingFinalize(t: ReturnType<typeof testContext>) {
+  const create = t.ctx.createFileWriter.bind(t.ctx);
+  // deno-lint-ignore no-explicit-any
+  (t.ctx as any).createFileWriter = (spec: string, name: string) => {
+    const w = create(spec, name);
+    return { ...w, writeLine: w.writeLine.bind(w), finalize: () => Promise.reject(new Error("finalize broke")) };
+  };
+}
+
+Deno.test("scan: a failing log finalize does not hide the error that stopped the scan", async () => {
+  const { http } = stubFetch({
+    "/IStoreQueryService/Query/v1/": () => ({ response: { metadata: { total_matching_records: "six" } } }),
+  });
+  const t = testContext({ globalArgs: G });
+  failingFinalize(t);
+  // The rejection must be the page's ZodError, not the finalize Error("finalize broke").
+  await assertRejectsZod(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), {
+    code: "invalid_type",
+    path: ["metadata", "total_matching_records"],
+  });
+  assertEquals(
+    t.getLogsByLevel("warning").map((l) => [l.message, l.args]),
+    [["Could not finalize the scan log after an error: {error}", [{ error: "finalize broke" }]]],
+  );
+});
+
+Deno.test("scan: on success a failing log finalize is still an error", async () => {
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(2)) });
+  const t = testContext({ globalArgs: G });
+  failingFinalize(t);
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx),
+    Error,
+    "finalize broke",
+  );
+});
+
+Deno.test("query: logs what it requests on entry, before the request", async () => {
+  // A non-retryable 400: the entry log must already be there when the request fails.
+  const failing = stubFetch({ "/IStoreQueryService/Query/v1/": () => json({}, 400) });
+  const t1 = testContext({ globalArgs: G });
+  await assertRejects(
+    () =>
+      behavior.methods.query.execute(
+        { start: 40, count: 20, sort: null, releasedOnly: false, _http: failing.http },
+        t1.ctx,
+      ),
+    SteamHttpError,
+  );
+  assertEquals(t1.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Querying the catalog at start {start} ({count}/page, sort {sort})", [{ start: 40, count: 20, sort: "none" }]],
+  ]);
+
+  // The captured page (total 136,149 matching, 5 returned): entry log, then the stored-page log.
+  const ok = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: REAL }) });
+  const t2 = testContext({ globalArgs: G });
+  await behavior.methods.query.execute(
+    { start: 0, count: 5, sort: 2, releasedOnly: true, dataRequest: { include_reviews: true }, _http: ok.http },
+    t2.ctx,
+  );
+  assertEquals(t2.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Querying the catalog at start {start} ({count}/page, sort {sort})", [{ start: 0, count: 5, sort: 2 }]],
+    ["Query start {start}: {count} of {total}", [{
+      start: 0,
+      count: REAL.metadata.count,
+      total: REAL.metadata.total_matching_records,
+    }]],
+  ]);
+});
+
+Deno.test("scan: logs its final outcome when complete", async () => {
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(4)) });
+  const t = testContext({ globalArgs: G });
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Scanning from page {fromPage} ({count}/page, sort {sort})", [{ fromPage: 0, count: 2, sort: 2 }]],
+    ["Page {page} ({done}/{total}): {kept} kept, {dropped} dropped", [{
+      page: 0,
+      done: 2,
+      total: 4,
+      kept: 2,
+      dropped: 0,
+    }]],
+    ["Page {page} ({done}/{total}): {kept} kept, {dropped} dropped", [{
+      page: 1,
+      done: 4,
+      total: 4,
+      kept: 2,
+      dropped: 0,
+    }]],
+    ["Scan complete: {pages} pages, {uniqueItems} unique items", [{ pages: 2, uniqueItems: 4 }]],
+  ]);
+});
+
+Deno.test("scan: logs where to resume when stopped by maxPages", async () => {
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(6)) });
+  const t = testContext({ globalArgs: G });
+  await behavior.methods.scan.execute({ ...scanDefaults, maxPages: 1, _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]).at(-1), [
+    "Scan stopped after maxPages at page {page}; resume with fromPage={page}",
+    [{ page: 1 }],
+  ]);
+  assertEquals(t.getLogsByLevel("info").length, 3); // entry, page 0, stopped
+});
+
+/** Make the scan log's `writeLine` throw on its first call. */
+function failingWriteLine(t: ReturnType<typeof testContext>, err: Error) {
+  const create = t.ctx.createFileWriter.bind(t.ctx);
+  // deno-lint-ignore no-explicit-any
+  (t.ctx as any).createFileWriter = (spec: string, name: string) => {
+    const w = create(spec, name);
+    let calls = 0;
+    return {
+      ...w,
+      writeLine: (line: string) => (calls++ === 0 ? Promise.reject(err) : w.writeLine(line)),
+      finalize: w.finalize.bind(w),
+    };
+  };
+}
+
+Deno.test("scan: a re-scan whose first log line fails has already replaced the complete marker", async () => {
+  const stored = await completeScan(items(4));
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(4)) });
+  const t = testContext({ globalArgs: G, storedResources: clone(stored) });
+  const { events, metas } = recordEvents(t);
+  failingWriteLine(t, new Error("writeLine broke"));
+  // Different parameters (sort 1, not 2): page-0000 is now from a different scan than page-0001.
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, sort: 1, _http: http }, t.ctx),
+    Error,
+    "writeLine broke",
+  );
+  // The new page landed, and the marker for this run (incomplete, new params, old highWater) right after it,
+  // so `select` no longer sees a "complete" marker over the mixed pages.
+  assertEquals(
+    events.map((e) => e.op === "write" ? `${e.spec} ${e.name}` : `delete ${e.name}`),
+    ["page page-0000", `scanMeta ${SCAN_META}`],
+  );
+  const [m] = metas();
+  assertEquals([m.complete, m.pages, m.highWater], [false, 1, 2]);
+  assert(m.paramsHash !== stored[SCAN_META].paramsHash, "the marker must carry this run's parameters");
+  assertEquals(t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data.complete, false);
+});
+
+Deno.test("scan: a resumed run stopped by maxPages logs the absolute resume page", async () => {
+  // Pages 0 and 1 are stored; resuming at page 1 for one page stops before page 2.
+  const stored = await partialScan(items(6), 2);
+  const { http, calls } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(6)) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  await behavior.methods.scan.execute({ ...scanDefaults, fromPage: 1, maxPages: 1, _http: http }, t.ctx);
+  assertEquals(calls.map((c) => (c.inputJson!.query as Record<string, number>).start), [2]);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]).at(-1), [
+    "Scan stopped after maxPages at page {page}; resume with fromPage={page}",
+    [{ page: 2 }],
+  ]);
+  const log = t.getWrittenFiles().find((f) => f.specName === "scanLog")!;
+  assertStringIncludes(log.text!, "stopped after maxPages at page 2; resume with fromPage=2");
+  const meta = t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
+  assertEquals([meta.complete, meta.pages], [false, 2]);
+});
+
+Deno.test("scan: a resumed scan that completes reports absolute pages and total unique items", async () => {
+  // Page 0 (2 items) is stored; the resumed run fetches pages 1 and 2 (4 more items).
+  const stored = await partialScan(items(6), 1);
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(6)) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  await behavior.methods.scan.execute({ ...scanDefaults, fromPage: 1, _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]).at(-1), [
+    "Scan complete: {pages} pages, {uniqueItems} unique items",
+    [{ pages: 3, uniqueItems: 6 }],
+  ]);
+  const log = t.getWrittenFiles().find((f) => f.specName === "scanLog")!;
+  assertStringIncludes(log.text!, "complete: 3 pages, 6 unique items");
+  const meta = t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
+  assertEquals([meta.complete, meta.pages, meta.uniqueItems], [true, 3, 6]);
+});
+
+Deno.test("scan: a re-scan whose only page fails its log line has already replaced the complete marker", async () => {
+  // The previous complete scan has 2 pages. The re-scan (sort 1: a different paramsHash) gets one
+  // non-empty page whose total fits in it, so that page is both the first and the last.
+  const stored = await completeScan(items(4));
+  const { http, calls } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(2)) });
+  const t = testContext({ globalArgs: G, storedResources: clone(stored) });
+  const { events, metas } = recordEvents(t);
+  failingWriteLine(t, new Error("writeLine broke"));
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, sort: 1, _http: http }, t.ctx),
+    Error,
+    "writeLine broke",
+  );
+  assertEquals(calls.length, 1);
+  assertEquals(
+    events.map((e) => e.op === "write" ? `${e.spec} ${e.name}` : `delete ${e.name}`),
+    ["page page-0000", `scanMeta ${SCAN_META}`],
+  );
+  const [m] = metas();
+  assertEquals([m.complete, m.pages, m.highWater], [false, 1, 2]);
+  assert(m.paramsHash !== stored[SCAN_META].paramsHash, "the marker must carry this run's parameters");
+});
+
+Deno.test("scan: the in-loop marker raises highWater to the pages stored by this run", async () => {
+  // A fresh scan (old highWater 0) stores pages 0 and 1, then page 2 fails with a non-retryable 400.
+  const good = catalogServer(items(6));
+  const { http, calls } = stubFetch({ "/IStoreQueryService/Query/v1/": [good, good, () => json({}, 400)] });
+  const t = testContext({ globalArgs: G });
+  const { metas } = recordEvents(t);
+  await assertRejects(() => behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx), SteamHttpError);
+  assertEquals(calls.length, 3);
+  assertEquals(t.getWrittenResources().filter((w) => w.specName === "page").map((w) => w.name), [
+    "page-0000",
+    "page-0001",
+  ]);
+  assertEquals(metas().map((m) => [m.complete, m.pages, m.highWater]), [[false, 1, 1], [false, 2, 2]]);
+});
+
+Deno.test("scan: resuming one page below highWater into the end marks incomplete before its one delete", async () => {
+  // Near-miss: exactly one stale page (page-0001) above the resume point.
+  const stored = await completeScan(items(4));
+  const END = fixture<{ response: Record<string, unknown> }>("query_end.json").response;
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: END }) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  const { events, metas } = recordEvents(t, { failDelete: new Error("delete broke") });
+  await assertRejects(
+    () => behavior.methods.scan.execute({ ...scanDefaults, fromPage: 1, _http: http }, t.ctx),
+    Error,
+    "delete broke",
+  );
+  assertEquals(
+    events.map((e) => e.op === "delete" ? `delete ${e.name}` : `${e.spec} complete=${e.data.complete}`),
+    ["scanMeta complete=false", "delete page-0001"],
+  );
+  assertEquals(metas().map((m) => [m.complete, m.pages, m.highWater]), [[false, 1, 2]]);
+});
+
+Deno.test("scan: resuming at highWater into the end writes one complete marker and deletes nothing", async () => {
+  const stored = await completeScan(items(4));
+  const END = fixture<{ response: Record<string, unknown> }>("query_end.json").response;
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: END }) });
+  const t = testContext({ globalArgs: G, storedResources: stored });
+  const { events, metas } = recordEvents(t);
+  await behavior.methods.scan.execute({ ...scanDefaults, fromPage: 2, _http: http }, t.ctx);
+  assertEquals(t.getDeletedResources(), []);
+  assertEquals(events.filter((e) => e.op === "delete"), []);
+  assertEquals(metas().map((m) => [m.complete, m.pages, m.highWater]), [[true, 2, 2]]);
+});
+
+Deno.test("scan: a resumed scan that completes below an older highWater deletes the stale pages", async () => {
+  const t = testContext({ globalArgs: G });
+  const run = async (list: Item[], extra: Record<string, unknown>) => {
+    const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(list) });
+    await behavior.methods.scan.execute({ ...scanDefaults, ...extra, _http: http }, t.ctx);
+  };
+  const lastMeta = () => t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
+  // A complete 4-page scan, then a re-scan with the same parameters stopped after 1 page:
+  // pages 1, highWater still 4 (pages 1-3 are the old scan's).
+  await run(items(8), {});
+  await run(items(8), { maxPages: 1 });
+  assertEquals([lastMeta().complete, lastMeta().pages, lastMeta().highWater], [false, 1, 4]);
+  assertEquals(t.getDeletedResources(), []);
+  // The catalog shrank to 2 pages: the resumed run ends at page 2 and must drop pages 2 and 3.
+  await run(items(4), { fromPage: 1 });
+  assertEquals(t.getDeletedResources(), [pageInstance(2), pageInstance(3)]);
+  assertEquals([lastMeta().complete, lastMeta().pages, lastMeta().highWater], [true, 2, 2]);
 });

@@ -93,7 +93,8 @@ export const BaseUrlSchema = z.url().optional().describe("Override the API host 
  * read globals from `context.globalArgs` only.
  *
  * Only schemas that are strict are rewritten, so a method whose schema is a
- * plain `z.object` keeps stripping unknown keys as before.
+ * plain `z.object` keeps stripping unknown keys as before. Object-level
+ * refinements on a strict schema are kept.
  */
 export function acceptGlobalArgs<B extends { globalArguments: z.ZodObject; methods: Record<string, unknown> }>(
   behavior: B,
@@ -118,8 +119,14 @@ export function isStrictObject(schema: z.ZodObject): boolean {
 export function tolerateGlobalKeys(schema: z.ZodObject, globalKeys: readonly string[]): z.ZodObject {
   if (!isStrictObject(schema)) return schema;
   const known = new Set([...Object.keys(schema.shape), ...globalKeys]);
-  return z.looseObject(schema.shape).check((ctx) => {
-    const extra = Object.keys(ctx.value as Record<string, unknown>).filter((k) => !known.has(k));
-    if (extra.length > 0) ctx.issues.push({ code: "unrecognized_keys", keys: extra, input: ctx.value });
-  });
+  // Object-level checks (`.refine` / `.superRefine` on the strict schema, such as media's `maxIds` cap)
+  // live on the schema, not its shape, so they are carried over explicitly or they would be lost.
+  const checks = (schema._zod.def.checks ?? []) as unknown as z.core.$ZodCheck<Record<string, unknown>>[];
+  // The unknown-key check runs first, and its issue does not abort (`continue: true`): a carried check
+  // that aborts (`.refine(fn, { abort: true })`) would otherwise skip it and hide a misspelt key.
+  const unknownKeys = (ctx: z.core.ParsePayload<Record<string, unknown>>) => {
+    const extra = Object.keys(ctx.value).filter((k) => !known.has(k));
+    if (extra.length > 0) ctx.issues.push({ code: "unrecognized_keys", keys: extra, input: ctx.value, continue: true });
+  };
+  return z.looseObject(schema.shape).check(unknownKeys, ...checks);
 }

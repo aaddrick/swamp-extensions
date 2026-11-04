@@ -1,6 +1,5 @@
-import { assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { ZodError } from "npm:zod@4";
-import { type Call, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assertEquals, assertRejects } from "@std/assert";
+import { assertZodError, type Call, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { behavior, chunk } from "./items.ts";
 
 const G = { language: "english", countryCode: "US", baseUrl: "https://api.example.test" };
@@ -108,18 +107,51 @@ Deno.test("get: a non-default language and country are sent in the request conte
 Deno.test("get arguments reject unknown keys (strict), including nested ids and dataRequest", () => {
   const valid = { ids: [{ appid: 1 }] };
   assertEquals(behavior.methods.get.arguments.parse(valid), { ids: [{ appid: 1 }], dataRequest: {}, name: "items" });
-  assertThrows(() => behavior.methods.get.arguments.parse({ ...valid, data_request: {} }), ZodError, "data_request");
-  assertThrows(
+  assertZodError(() => behavior.methods.get.arguments.parse({ ...valid, data_request: {} }), {
+    code: "unrecognized_keys",
+    path: [],
+    keys: ["data_request"],
+  });
+  assertZodError(
     () => behavior.methods.get.arguments.parse({ ...valid, dataRequest: { include_review: true } }),
-    ZodError,
-    "include_review",
+    { code: "unrecognized_keys", path: ["dataRequest"], keys: ["include_review"] },
   );
   // Exactly one known key per ID object.
-  assertThrows(() => behavior.methods.get.arguments.parse({ ids: [{ appid: 1, packageid: 2 }] }), ZodError);
-  assertThrows(() => behavior.methods.get.arguments.parse({ ids: [{ appId: 1 }] }), ZodError);
+  assertZodError(() => behavior.methods.get.arguments.parse({ ids: [{ appid: 1, packageid: 2 }] }), {
+    code: "invalid_union",
+    path: ["ids", 0],
+  });
+  assertZodError(() => behavior.methods.get.arguments.parse({ ids: [{ appId: 1 }] }), {
+    code: "invalid_union",
+    path: ["ids", 0],
+  });
 });
 
 Deno.test("chunk splits evenly and keeps the remainder", () => {
   assertEquals(chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assertEquals(chunk([], 2), []);
+});
+
+Deno.test("get: logs what it fetches and how many items it stored", async () => {
+  const { http } = stubFetch({ [PATH]: () => fixture("items.json") });
+  const ids = [
+    { appid: 1145360 },
+    { packageid: 7 },
+    { bundleid: 61368 },
+    { tagid: 42804 },
+    { creatorid: 3584665 },
+    { appid: 999999999 },
+  ];
+  const t = testContext({ globalArgs: { ...G, language: "german", countryCode: "DE" } });
+  await behavior.methods.get.execute({ ids, dataRequest: {}, name: "batch", _http: http }, t.ctx);
+  assertEquals(t.getLogsByLevel("info").map((l) => [l.message, l.args]), [
+    ["Fetching {n} store items ({language}, {countryCode})", [{ n: 6, language: "german", countryCode: "DE" }]],
+    ["Stored {n} store items as {name}", [{ n: 6, name: "batch" }]],
+  ]);
+  // One of the six (appid 999999999, success 15) failed: the warning carries failed 1 of total 6, and
+  // the stored count above is all six items, not the five successful ones. (Requested and stored
+  // counts cannot differ on a successful run: fetchItems throws on a short response.)
+  assertEquals(t.getLogsByLevel("warning").map((l) => [l.message, l.args]), [
+    ["{failed} of {total} items returned success != 1", [{ failed: 1, total: 6 }]],
+  ]);
 });

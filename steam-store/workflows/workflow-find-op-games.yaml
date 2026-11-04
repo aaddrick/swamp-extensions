@@ -1,5 +1,5 @@
 id: a458ed54-b3d7-46dd-8a6d-53b88a870325
-name: find-op-games
+name: "@aaddrick/steam-store/find-op-games"
 description: >-
   Example use case built on the steam-store toolkit: every released game Steam
   rates "Overwhelmingly Positive" (review_score 9) with fewer than maxReviews

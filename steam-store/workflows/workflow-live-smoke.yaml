@@ -1,11 +1,13 @@
 id: 5b544c30-12f9-4e38-bf82-ab12107bc331
-name: live-smoke
+name: "@aaddrick/steam-store/live-smoke"
 description: >-
   Opt-in end-to-end smoke test against the LIVE Steam API, through swamp
   itself: every steam-store behavior method runs once with tiny arguments
   (9 requests in total), then an assert gate re-checks every output.
-  Behavior instances are all named smoke-* and live in .swamp/. Not part of
-  `deno task test`; see docs/testing-methodology.md, "Live tests".
+  Behavior instances are all named smoke-* and live in .swamp/. Run it after
+  installing to check the extension against the live API. In the source
+  repository it is not part of `deno task test`; see
+  docs/testing-methodology.md there, "Live tests".
 tags:
   purpose: live-smoke
 jobs:

@@ -6,8 +6,9 @@
 // and `swamp behavior run @aaddrick/steam-store/categories sync` reproduced it.
 // A scratch behavior confirmed the merge and that swamp routes `--input` keys
 // by the method schema's shape. See acceptGlobalArgs in lib/args.ts.
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { z } from "npm:zod@4";
+import { assertZodError } from "../../../fixtures/helpers.ts";
 import { acceptGlobalArgs, isStrictObject, tolerateGlobalKeys } from "../../lib/args.ts";
 import { behavior as catalog } from "./catalog.ts";
 import { behavior as categories } from "./categories.ts";
@@ -44,8 +45,9 @@ for (const [b, rawGlobals, method, args] of CASES) {
     const schema = b.methods[method].arguments;
     // What swamp validates: method args plus every (defaulted) global argument.
     schema.parse({ ...globals, ...args });
-    assertThrows(() => schema.parse({ ...globals, ...args, typo: 1 }), z.ZodError, "typo");
-    assertThrows(() => schema.parse({ ...args, typo: 1 }), z.ZodError, "typo");
+    const typo = { code: "unrecognized_keys", path: [], keys: ["typo"] };
+    assertZodError(() => schema.parse({ ...globals, ...args, typo: 1 }), typo);
+    assertZodError(() => schema.parse({ ...args, typo: 1 }), typo);
     // Routing: swamp sends `--input` keys in the method shape to the method, so
     // global keys must not appear in it.
     for (const k of Object.keys(b.globalArguments.shape)) {
@@ -61,8 +63,8 @@ Deno.test("tolerateGlobalKeys: only strict schemas are rewritten", () => {
   assertEquals(isStrictObject(z.strictObject({ a: z.number() })), true);
   const t = tolerateGlobalKeys(z.strictObject({ a: z.number() }), ["g"]);
   assertEquals(t.parse({ a: 1, g: "x" }), { a: 1, g: "x" });
-  assertThrows(() => t.parse({ a: 1, h: "x" }), z.ZodError);
-  assertThrows(() => t.parse({ a: "1" }), z.ZodError);
+  assertZodError(() => t.parse({ a: 1, h: "x" }), { code: "unrecognized_keys", path: [], keys: ["h"] });
+  assertZodError(() => t.parse({ a: "1" }), { code: "invalid_type", path: ["a"] });
 });
 
 Deno.test("acceptGlobalArgs rewrites every method and returns the same object", () => {
@@ -73,5 +75,42 @@ Deno.test("acceptGlobalArgs rewrites every method and returns the same object", 
   const out = acceptGlobalArgs(b);
   assert(out === b);
   b.methods.m.arguments.parse({ g: "x" });
-  assertThrows(() => b.methods.m.arguments.parse({ q: 1 }), z.ZodError);
+  assertZodError(() => b.methods.m.arguments.parse({ q: 1 }), { code: "unrecognized_keys", path: [], keys: ["q"] });
+});
+
+Deno.test("tolerateGlobalKeys keeps a strict schema's object-level refinements", () => {
+  const capped = z.strictObject({ a: z.array(z.number()), max: z.number().default(2) }).superRefine((v, ctx) => {
+    if (v.a.length > v.max) ctx.addIssue({ code: "custom", path: ["a"], message: "too many", input: v.a });
+  });
+  const t = tolerateGlobalKeys(capped, ["g"]);
+  assertEquals(t.parse({ a: [1, 2], g: "x" }), { a: [1, 2], max: 2, g: "x" });
+  assertZodError(() => t.parse({ a: [1, 2, 3], g: "x" }), { code: "custom", path: ["a"] });
+  assertZodError(() => t.parse({ a: [1], h: "x" }), { code: "unrecognized_keys", path: [], keys: ["h"] });
+});
+
+Deno.test("swamp args: media.download still enforces maxIds with its globals merged in", () => {
+  const globals = media.globalArguments.parse({}) as Record<string, unknown>;
+  const schema = (media as unknown as AnyBehavior).methods.download.arguments;
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => ({ appid: i + 1 }));
+  assertEquals((schema.parse({ ...globals, ids: ids(100) }) as { ids: unknown[] }).ids.length, 100);
+  assertZodError(() => schema.parse({ ...globals, ids: ids(101) }), { code: "too_big", path: ["ids"] });
+  assertEquals((schema.parse({ ...globals, ids: ids(101), maxIds: 101 }) as { ids: unknown[] }).ids.length, 101);
+});
+
+Deno.test("tolerateGlobalKeys reports an unknown key even when a carried refine aborts", () => {
+  // `abort: true` stops later checks. The unknown-key check runs first and does not abort, so a typo is
+  // reported next to the refine's own issue instead of being hidden by it.
+  const capped = z.strictObject({ a: z.number() }).refine((v) => v.a < 2, {
+    abort: true,
+    path: ["a"],
+    message: "a too big",
+  });
+  const t = tolerateGlobalKeys(capped, ["g"]);
+  assertEquals(t.parse({ a: 1, g: "x" }), { a: 1, g: "x" });
+  const err = assertZodError(
+    () => t.parse({ a: 5, g: "x", typo: 1 }),
+    { code: "unrecognized_keys", path: [], keys: ["typo"] },
+    { code: "custom", path: ["a"] },
+  );
+  assertEquals(err.issues.length, 2);
 });
