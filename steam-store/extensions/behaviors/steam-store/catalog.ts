@@ -136,8 +136,7 @@ export function filterPageItems(
   return { kept, dropped };
 }
 
-/** Behavior definition for `IStoreQueryService/Query`. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/catalog",
   version: "2026.11.03.1",
   description: "Query the Steam store catalog (IStoreQueryService/Query): one page, or a resumable full sweep",
@@ -334,3 +333,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for `IStoreQueryService/Query`. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/catalog",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

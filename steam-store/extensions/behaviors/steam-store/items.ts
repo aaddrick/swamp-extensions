@@ -75,8 +75,7 @@ export async function fetchItems(
   return items;
 }
 
-/** Behavior definition for `IStoreBrowseService/GetItems`. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/items",
   version: "2026.11.03.1",
   description: "Look up Steam store items by appid, packageid, bundleid, tagid or creatorid (GetItems)",
@@ -114,3 +113,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for `IStoreBrowseService/GetItems`. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/items",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

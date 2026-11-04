@@ -34,8 +34,7 @@ const GetArgsSchema = z.strictObject({
 });
 type GetArgs = z.infer<typeof GetArgsSchema>;
 
-/** Behavior definition for the store `appdetails` endpoint. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/details",
   version: "2026.11.03.1",
   description: "Full store-page details for one Steam app (store.steampowered.com/api/appdetails)",
@@ -86,3 +85,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for the store `appdetails` endpoint. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/details",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

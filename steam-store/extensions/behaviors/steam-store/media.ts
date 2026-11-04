@@ -75,8 +75,7 @@ export function imageContentType(header: string | null, filename: string): strin
   return EXT_TYPES[ext] ?? "application/octet-stream";
 }
 
-/** Behavior definition for store-item asset downloads. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/media",
   version: "2026.11.03.1",
   description: "Download Steam store-item images (header, capsules, library art) from the asset CDN",
@@ -151,3 +150,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for store-item asset downloads. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/media",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

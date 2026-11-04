@@ -32,8 +32,7 @@ type SyncArgs = z.infer<typeof SyncArgsSchema>;
 /** Instance name of the stored tag table. */
 export const TAGLIST_INSTANCE = "taglist";
 
-/** Behavior definition for `IStoreService/GetTagList`. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/taglist",
   version: "2026.11.03.1",
   description: "Sync the Steam store tag ID → name table (IStoreService/GetTagList), cached by version hash",
@@ -95,3 +94,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for `IStoreService/GetTagList`. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/taglist",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

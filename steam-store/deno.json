@@ -1,6 +1,7 @@
 {
   "fmt": {
-    "lineWidth": 120
+    "lineWidth": 120,
+    "exclude": ["CLAUDE.md"]
   },
   "lint": {
     "rules": {

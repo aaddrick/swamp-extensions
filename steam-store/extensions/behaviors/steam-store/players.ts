@@ -33,8 +33,7 @@ const GetArgsSchema = z.strictObject({
 });
 type GetArgs = z.infer<typeof GetArgsSchema>;
 
-/** Behavior definition for `ISteamUserStats/GetNumberOfCurrentPlayers`. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/players",
   version: "2026.11.03.1",
   description: "Current concurrent player count for one Steam app (GetNumberOfCurrentPlayers)",
@@ -91,3 +90,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for `ISteamUserStats/GetNumberOfCurrentPlayers`. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/players",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

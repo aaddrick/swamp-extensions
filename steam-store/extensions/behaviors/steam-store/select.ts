@@ -120,8 +120,7 @@ export function buildRows(items: readonly StoreItem[], tagNames: TagNames, tagGr
   return rows;
 }
 
-/** Behavior definition for generic selection over stored store items. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/select",
   version: "2026.11.03.1",
   description: "Filter, tag-group, sort and export stored Steam store items with a CEL selector (no requests)",
@@ -219,3 +218,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for generic selection over stored store items. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/select",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

@@ -31,8 +31,7 @@ const CategoryEntrySchema = z.object({
   internal_name: z.string().nullable(),
 });
 
-/** Behavior definition for `IStoreBrowseService/GetStoreCategories`. */
-export const behavior = acceptGlobalArgs({
+const definition = acceptGlobalArgs({
   type: "@aaddrick/steam-store/categories",
   version: "2026.11.03.1",
   description: "Sync the Steam store category ID → name table (GetStoreCategories)",
@@ -83,3 +82,11 @@ export const behavior = acceptGlobalArgs({
     },
   },
 });
+
+/** Behavior definition for `IStoreBrowseService/GetStoreCategories`. */
+export const behavior = {
+  ...definition,
+  type: "@aaddrick/steam-store/categories",
+  version: "2026.11.03.1",
+  methods: definition.methods,
+};

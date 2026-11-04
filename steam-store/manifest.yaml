@@ -3,7 +3,7 @@ name: "@aaddrick/steam-store"
 version: "2026.11.03.1"
 license: MIT
 description: "Read-only toolkit over the Steam storefront Web API: catalog query/scan, items, tags, categories, players, appdetails, CDN images, and a generic CEL selector."
-repository: https://github.com/aaddrick/steam-store
+repository: https://github.com/aaddrick/swamp-extensions
 additionalFiles:
   - README.md
   - LICENSE
