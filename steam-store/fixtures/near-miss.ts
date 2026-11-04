@@ -72,3 +72,21 @@ export const DROP: Item[] = [
 
 /** Appids of {@link KEEP}. */
 export const KEEP_IDS: number[] = KEEP.map((i) => i.appid);
+
+/**
+ * A GetItems "no such app" result shaped like the captured one in
+ * `items.json` (`success: 15`, `appid: 0`, `name: ""`, `visible: false`,
+ * `store_url_path: "app/0/"`), but cloned from the first keeper so it still
+ * carries a score-9 review summary. A selector alone would keep it; only the
+ * success filter drops it.
+ */
+export const PHANTOM: Item = (() => {
+  const item = clone(KEEP[0]);
+  item.success = 15;
+  item.appid = 0;
+  item.id = 999999998;
+  item.name = "";
+  item.visible = false;
+  item.store_url_path = "app/0/";
+  return item;
+})();

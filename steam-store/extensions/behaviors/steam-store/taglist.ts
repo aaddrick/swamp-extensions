@@ -22,7 +22,7 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const SyncArgsSchema = z.object({
+const SyncArgsSchema = z.strictObject({
   force: z.boolean().default(false).describe("Ignore the cached hash and refetch the full list"),
 });
 type SyncArgs = z.infer<typeof SyncArgsSchema>;

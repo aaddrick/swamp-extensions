@@ -25,7 +25,7 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const GetArgsSchema = z.object({
+const GetArgsSchema = z.strictObject({
   appid: z.number().int().positive().describe("App ID"),
   filters: z.array(z.string().min(1)).optional().describe('Top-level keys to return, e.g. ["price_overview"]'),
 });
@@ -39,7 +39,7 @@ export const behavior = {
   globalArguments: GlobalArgsSchema,
   resources: {
     details: {
-      description: "The raw `data` block for one app (`[]` when a filter matched nothing)",
+      description: "The raw `data` block for one app (reportedly `[]` when a filter matched nothing; unverified)",
       schema: z.object({
         appid: z.number().int(),
         cc: z.string(),

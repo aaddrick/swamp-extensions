@@ -1,5 +1,6 @@
-import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
-import { type Call, clone, fixtureResponse, stubFetch, testContext } from "../../../fixtures/helpers.ts";
+import { assert, assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
+import { ZodError } from "npm:zod@4";
+import { type Call, clone, fixture, fixtureResponse, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { SCAN_DEFAULT_DATA_REQUEST } from "../../lib/args.ts";
 import { behavior, buildQueryInput, pageInstance, SCAN_META } from "./catalog.ts";
 
@@ -75,7 +76,72 @@ Deno.test("query: real captured page is parsed and stored as returned", async ()
   const [w] = t.getWrittenResources();
   assertEquals([w.specName, w.name], ["query", "query-0"]);
   assertEquals(w.data, REAL);
-  assertEquals((calls[0].inputJson!.query as Record<string, unknown>).sort, 2);
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].inputJson, {
+    query: { start: 0, count: 5, sort: 2, filters: { released_only: true } },
+    context: { language: "english", country_code: "US" },
+    data_request: { include_reviews: true },
+  });
+});
+
+Deno.test("query and scan: non-default language and country are sent, not hard-coded", async () => {
+  const FR = { ...G, language: "french", countryCode: "FR" };
+  const q = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: REAL }) });
+  const t = testContext({ globalArgs: FR });
+  await behavior.methods.query.execute({ start: 0, count: 5, sort: 2, releasedOnly: false, _http: q.http }, t.ctx);
+  assertEquals(q.calls[0].inputJson!.context, { language: "french", country_code: "FR" });
+
+  const s = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(items(2)) });
+  const t2 = testContext({ globalArgs: FR });
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: s.http }, t2.ctx);
+  assertEquals(s.calls.map((c) => c.inputJson!.context), [{ language: "french", country_code: "FR" }]);
+  const meta = t2.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
+  const params = meta.params as Record<string, unknown>;
+  assertEquals([params.language, params.countryCode], ["french", "FR"]);
+});
+
+const validQuery = { start: 0, count: 5, sort: 2, releasedOnly: false };
+const validScan = { count: 5 };
+
+Deno.test("query and scan arguments reject unknown keys (strict), at method and nested level", () => {
+  // Sanity: the valid forms parse.
+  behavior.methods.query.arguments.parse(validQuery);
+  behavior.methods.scan.arguments.parse(validScan);
+  // A misspelt method-level key is rejected, not stripped.
+  assertThrows(
+    () => behavior.methods.query.arguments.parse({ ...validQuery, typefilters: {} }),
+    ZodError,
+    "typefilters",
+  );
+  assertThrows(() => behavior.methods.scan.arguments.parse({ ...validScan, typefilters: {} }), ZodError, "typefilters");
+  assertThrows(() => behavior.methods.scan.arguments.parse({ ...validScan, max_pages: 1 }), ZodError, "max_pages");
+  // Nested: a misspelt type_filters flag would otherwise mean "no filter".
+  assertThrows(
+    () => behavior.methods.query.arguments.parse({ ...validQuery, typeFilters: { include_game: true } }),
+    ZodError,
+    "include_game",
+  );
+  assertThrows(
+    () => behavior.methods.scan.arguments.parse({ ...validScan, typeFilters: { include_game: true } }),
+    ZodError,
+    "include_game",
+  );
+  assertThrows(
+    () => behavior.methods.query.arguments.parse({ ...validQuery, dataRequest: { include_review: true } }),
+    ZodError,
+    "include_review",
+  );
+  assertEquals(
+    behavior.methods.query.arguments.parse({ ...validQuery, typeFilters: { include_games: true } }).typeFilters,
+    { include_games: true },
+  );
+});
+
+Deno.test("count: 1000 is accepted, 1001 is rejected by the schema (not clamped)", () => {
+  assertEquals(behavior.methods.query.arguments.parse({ ...validQuery, count: 1000 }).count, 1000);
+  assertEquals(behavior.methods.scan.arguments.parse({ count: 1000 }).count, 1000);
+  assertThrows(() => behavior.methods.query.arguments.parse({ ...validQuery, count: 1001 }), ZodError);
+  assertThrows(() => behavior.methods.scan.arguments.parse({ count: 1001 }), ZodError);
 });
 
 Deno.test("scan: pages until the reported total, dedupes, drops failures and coming-soon, marks complete", async () => {
@@ -105,6 +171,40 @@ Deno.test("scan: pages until the reported total, dedupes, drops failures and com
   }
   const log = t.getWrittenFiles().find((f) => f.specName === "scanLog")!;
   assertStringIncludes(log.text!, "complete: 3 pages, 3 unique items");
+  // Stored items are the parsed payload: 64-bit cents stay strings, omitted
+  // protobuf defaults stay omitted (no injected `is_free: false`).
+  const stored = (pages[0].data.store_items as Item[])[0];
+  const price = (stored.best_purchase_option as Record<string, unknown>).final_price_in_cents;
+  assertEquals(price, (REAL.store_items[0].best_purchase_option as Record<string, unknown>).final_price_in_cents);
+  assertEquals(typeof price, "string");
+  assert(!("is_free" in stored), "an omitted default must not be filled in");
+  assert(!("is_coming_soon" in stored), "an omitted default must not be filled in");
+});
+
+Deno.test("scan: a successful item without an appid is dropped as noAppid", async () => {
+  const list = items(2);
+  delete (list[1] as Record<string, unknown>).appid;
+  const { http } = stubFetch({ "/IStoreQueryService/Query/v1/": catalogServer(list) });
+  const t = testContext({ globalArgs: G });
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx);
+  const [page] = t.getWrittenResources().filter((w) => w.specName === "page");
+  assertEquals((page.data.store_items as Item[]).map((i) => i.appid), [100]);
+  assertEquals(page.data.dropped, { duplicate: 0, unsuccessful: 0, comingSoon: 0, noAppid: 1 });
+});
+
+Deno.test("scan: the captured empty end-of-results page ends the scan without writing a page", async () => {
+  const END = fixture<{ response: Record<string, unknown> }>("query_end.json").response;
+  const { http, calls, sleeps } = stubFetch({ "/IStoreQueryService/Query/v1/": () => ({ response: END }) });
+  const t = testContext({ globalArgs: G });
+  await behavior.methods.scan.execute({ ...scanDefaults, _http: http }, t.ctx);
+  assertEquals(calls.length, 1);
+  assertEquals(sleeps, []);
+  assertEquals(t.getWrittenResources().filter((w) => w.specName === "page"), []);
+  const meta = t.getWrittenResources().filter((w) => w.name === SCAN_META).at(-1)!.data;
+  assertEquals([meta.complete, meta.pages, meta.uniqueItems, meta.highWater], [true, 0, 0, 0]);
+  const log = t.getWrittenFiles().find((f) => f.specName === "scanLog")!;
+  assertStringIncludes(log.text!, "empty page: end of results");
+  assertStringIncludes(log.text!, "complete: 0 pages, 0 unique items");
 });
 
 Deno.test("scan: maxPages leaves the scan incomplete", async () => {

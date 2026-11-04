@@ -26,7 +26,7 @@ import {
 const GlobalArgsSchema = z.object({ baseUrl: BaseUrlSchema });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const GetArgsSchema = z.object({
+const GetArgsSchema = z.strictObject({
   appid: z.number().int().positive().describe("App ID"),
 });
 type GetArgs = z.infer<typeof GetArgsSchema>;

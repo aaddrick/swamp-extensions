@@ -45,13 +45,15 @@ const SortSchema = z.number().int().min(1).max(13).nullable().default(2).describ
 );
 
 const QueryShape = {
-  count: z.number().int().min(1).max(1000).default(1000).describe("Items per page; the server clamps above 1000"),
+  count: z.number().int().min(1).max(1000).default(1000).describe(
+    "Items per page, 1–1000. Values above 1000 are rejected by this schema (Steam itself would silently clamp them to 1000)",
+  ),
   sort: SortSchema,
   typeFilters: TypeFiltersSchema.optional().describe("Item types to include; none set = everything"),
   releasedOnly: z.boolean().default(false).describe("Drop unreleased / coming-soon items server-side"),
 };
 
-const QueryArgsSchema = z.object({
+const QueryArgsSchema = z.strictObject({
   start: z.number().int().nonnegative().default(0).describe("Zero-based offset"),
   ...QueryShape,
   dataRequest: DataRequestSchema.optional().describe(
@@ -60,7 +62,7 @@ const QueryArgsSchema = z.object({
 });
 type QueryArgs = z.infer<typeof QueryArgsSchema>;
 
-const ScanArgsSchema = z.object({
+const ScanArgsSchema = z.strictObject({
   ...QueryShape,
   dataRequest: DataRequestSchema.default(SCAN_DEFAULT_DATA_REQUEST).describe(
     "Blocks to include per item (default: reviews, basic info, 20 tags, purchase options, release, platforms ≈ 2.9 MB/page)",
@@ -170,7 +172,7 @@ export const behavior = {
     query: {
       description: "Fetch one page of a catalog query and store the response as returned",
       arguments: QueryArgsSchema,
-      /** Schema-verified on a captured page; live-smoke-verified only through `scan`. */
+      /** Schema-verified on a captured page; not live-smoke-tested (see `docs/api-notes.md`). */
       execute: async (args: QueryArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
         const input = buildQueryInput({ ...args, language: g.language, countryCode: g.countryCode });
@@ -188,7 +190,11 @@ export const behavior = {
     scan: {
       description: "Sweep every page of a catalog query into per-page resources (resumable)",
       arguments: ScanArgsSchema,
-      /** Schema-verified on captured pages; the paging loop is unit-tested against a stub server. */
+      /**
+       * Schema-verified on items derived from a captured page and on the captured
+       * end-of-results page (`query_end.json`); the paging loop is unit-tested
+       * against a stub server. Not live-smoke-tested.
+       */
       execute: async (args: ScanArgs & HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
         const http = httpOptions(args, ctx);

@@ -1,6 +1,7 @@
-import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
-import { fixtureResponse, type Rec, testContext } from "../../../fixtures/helpers.ts";
-import { DROP, KEEP } from "../../../fixtures/near-miss.ts";
+import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
+import { z } from "npm:zod@4";
+import { fixture, fixtureResponse, type Rec, testContext } from "../../../fixtures/helpers.ts";
+import { DROP, KEEP, PHANTOM } from "../../../fixtures/near-miss.ts";
 import { behavior } from "./select.ts";
 
 const tags = fixtureResponse<{ version_hash: string; tags: Array<{ tagid: number; name: string }> }>("taglist.json");
@@ -67,7 +68,9 @@ function run(args: Partial<typeof defaults> & { selector?: string; columns?: unk
 }
 
 Deno.test("no selector: every successful item becomes a row, pages read in order", async () => {
-  const { t, done } = run({}, scan([ALL.slice(6), ALL.slice(0, 6)]));
+  // Page records arrive in reverse (page 1 before page 0); output must follow page number.
+  const [meta, ...pages] = scan([ALL.slice(6), ALL.slice(0, 6)]);
+  const { t, done } = run({}, [meta, ...pages.reverse()]);
   await done;
   const rows = t.getWrittenResources()[0].data.rows as Array<{ appid: number }>;
   assertEquals(rows.map((r) => r.appid), [...ALL.slice(6), ...ALL.slice(0, 6)].map((i) => i.appid));
@@ -139,4 +142,99 @@ Deno.test("items data (GetItems) is a valid source too", async () => {
   const { t, done } = run({}, data);
   await done;
   assertEquals(t.getWrittenResources()[0].data.source, "items");
+});
+
+/** Run expecting a rejection; assert nothing was written. */
+async function rejectsWritingNothing(
+  args: Parameters<typeof run>[0],
+  data: Rec[],
+  fragment: string,
+): Promise<void> {
+  const { t, done } = run(args, data);
+  await assertRejects(() => done, Error, fragment);
+  assertEquals([t.getWrittenResources().length, t.getWrittenFiles().length], [0, 0]);
+}
+
+Deno.test("scan integrity: pages without a scan-meta marker are refused, nothing written", async () => {
+  const [, ...pages] = scan([KEEP, DROP]);
+  await rejectsWritingNothing({}, pages, "no scan-meta marker");
+});
+
+Deno.test("scan integrity: marker covering 3 pages with only 2 stored is refused, nothing written", async () => {
+  await rejectsWritingNothing({}, scan([KEEP, DROP], true, 3), "covers 3 pages but 2 are stored");
+  // Same data with allowPartial: a missing page is still refused (it is not an incomplete scan).
+  await rejectsWritingNothing({ allowPartial: true }, scan([KEEP, DROP], true, 3), "covers 3 pages but 2 are stored");
+});
+
+Deno.test("scan integrity: a source with no page, query or items data is refused, nothing written", async () => {
+  const data: Rec[] = [{ name: "other", specName: "somethingElse", attributes: { store_items: KEEP } }];
+  await rejectsWritingNothing({}, data, "no page, query or items data");
+});
+
+Deno.test("items source: unsuccessful phantoms are dropped and duplicates written once", async () => {
+  // The captured nonexistent-appid result (success 15, appid 0, empty name) ...
+  const captured = fixture<{ response: { store_items: Array<{ success: number }> } }>("items.json")
+    .response.store_items.find((i) => i.success === 15)!;
+  const data: Rec[] = [
+    { name: "items-a", specName: "items", attributes: { store_items: [captured, KEEP[0], PHANTOM, KEEP[1]] } },
+    // ... and the same app again in a second request (another (item_type, id) duplicate).
+    { name: "items-b", specName: "items", attributes: { store_items: [KEEP[0], KEEP[2], KEEP[1], KEEP[3]] } },
+  ];
+  // PHANTOM carries a score-9 summary, so this selector would keep it if it got through.
+  const { t, done } = run({ selector: "reviewScore == 9" }, data);
+  await done;
+  const w = t.getWrittenResources()[0].data;
+  assertEquals((w.rows as Array<{ appid: number }>).map((r) => r.appid), [9001, 9002, 9003, 9004]);
+  assertEquals([w.scanned, w.source], [4, "items,items"]);
+  const csvLines = t.getWrittenFiles()[0].text!.split("\r\n");
+  assertEquals(csvLines.length, 1 + 4 + 1); // header, 4 rows, trailing CRLF
+});
+
+Deno.test("select args are strict: a misspelt key is rejected, not stripped", () => {
+  const schema = behavior.methods.select.arguments;
+  // `selecter` would otherwise be dropped silently and every row kept.
+  assertThrows(() => schema.parse({ selecter: "reviewScore == 9" }), z.ZodError, "selecter");
+  // Column objects are strict too: `heder` is not `header`.
+  assertThrows(() => schema.parse({ columns: [{ field: "appid", heder: "id" }] }), z.ZodError, "heder");
+  // The correctly spelt arguments parse.
+  assertEquals(schema.parse({ selector: "reviewScore == 9" }).selector, "reviewScore == 9");
+  assertEquals(schema.parse({ columns: [{ field: "appid", header: "id" }] }).columns, [{
+    field: "appid",
+    header: "id",
+  }]);
+});
+
+Deno.test("onError reaches the selector: exclude drops and records, include keeps and records", async () => {
+  const noReviews = DROP.find((i) => i.appid === 9108)!;
+  // reviewCount is null for 9108: `null < 2000` is a CEL overload error.
+  const data = scan([[KEEP[0], noReviews]]);
+  await rejectsWritingNothing({ selector: "reviewCount < 2000" }, data, "appid 9108");
+
+  const ex = run({ selector: "reviewCount < 2000", onError: "exclude" as "throw" }, data);
+  await ex.done;
+  const we = ex.t.getWrittenResources()[0].data;
+  assertEquals((we.rows as Array<{ appid: number }>).map((r) => r.appid), [9001]);
+  const errs = we.errors as Array<{ appid: unknown; id: unknown; message: string }>;
+  assertEquals(errs.map((e) => [e.appid, e.id]), [[9108, 9108]]);
+  assertStringIncludes(errs[0].message, "overload");
+
+  const inc = run({ selector: "reviewCount < 2000", onError: "include" as "throw" }, data);
+  await inc.done;
+  const wi = inc.t.getWrittenResources()[0].data;
+  assertEquals((wi.rows as Array<{ appid: number }>).map((r) => r.appid), [9001, 9108]);
+  assertEquals((wi.errors as Array<{ appid: unknown }>).map((e) => e.appid), [9108]);
+});
+
+Deno.test("writeRows false: the CSV is written but no rows resource", async () => {
+  const { t, done } = run({ writeRows: false, selector: "reviewScore == 8", columns: ["appid"] }, scan([ALL]));
+  await done;
+  assertEquals(t.getWrittenResources().length, 0);
+  const files = t.getWrittenFiles();
+  assertEquals(files.length, 1);
+  assertEquals(files[0].text, "appid\r\n9102\r\n9103\r\n");
+});
+
+Deno.test("a malformed selector fails the run before anything is written", async () => {
+  // The CEL parser's ParseError (an Error subclass) is not caught or rewrapped.
+  await rejectsWritingNothing({ selector: "reviewScore ==" }, scan([ALL]), "Unexpected token");
 });

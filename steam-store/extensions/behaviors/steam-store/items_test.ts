@@ -1,4 +1,5 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { ZodError } from "npm:zod@4";
 import { type Call, fixture, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { behavior, chunk } from "./items.ts";
 
@@ -23,7 +24,19 @@ Deno.test("get: all five ID kinds against the real captured response, order pres
     0,
     999999999,
   ]]);
-  assertEquals(items[5].success, 15);
+  // An unknown appid is answered in place with a stub item: kept (order is
+  // positional) but carrying appid 0 and an empty name, so consumers must
+  // filter success !== 1.
+  assertEquals(items[5] as Record<string, unknown>, {
+    item_type: 0,
+    id: 999999999,
+    success: 15,
+    visible: false,
+    name: "",
+    store_url_path: "app/0/",
+    store_url_slug: "",
+    appid: 0,
+  });
   assertEquals(calls[0].inputJson, {
     ids,
     context: { language: "english", country_code: "US" },
@@ -60,6 +73,42 @@ Deno.test("get: a short response is an error and nothing is written", async () =
     "returned 1 items for 2 IDs",
   );
   assertEquals(t.getWrittenResources(), []);
+});
+
+Deno.test("get: chunk boundary: 100 IDs is one request, 101 is two", async () => {
+  const echo = (call: Call) => ({
+    response: {
+      store_items: (call.inputJson!.ids as Array<{ appid: number }>).map((i) => ({ appid: i.appid, success: 1 })),
+    },
+  });
+  for (const [n, sizes] of [[100, [100]], [101, [100, 1]]] as const) {
+    const { http, calls } = stubFetch({ [PATH]: echo });
+    const ids = Array.from({ length: n }, (_, i) => ({ appid: i + 1 }));
+    const t = testContext({ globalArgs: G });
+    await behavior.methods.get.execute({ ids, dataRequest: {}, name: "edge", _http: http }, t.ctx);
+    assertEquals(calls.map((c) => (c.inputJson!.ids as unknown[]).length), [...sizes]);
+  }
+});
+
+Deno.test("get: a non-default language and country are sent in the request context", async () => {
+  const { http, calls } = stubFetch({ [PATH]: () => ({ response: { store_items: [{ appid: 10, success: 1 }] } }) });
+  const t = testContext({ globalArgs: { ...G, language: "french", countryCode: "FR" } });
+  await behavior.methods.get.execute({ ids: [{ appid: 10 }], dataRequest: {}, name: "fr", _http: http }, t.ctx);
+  assertEquals(calls[0].inputJson!.context, { language: "french", country_code: "FR" });
+});
+
+Deno.test("get arguments reject unknown keys (strict), including nested ids and dataRequest", () => {
+  const valid = { ids: [{ appid: 1 }] };
+  assertEquals(behavior.methods.get.arguments.parse(valid), { ids: [{ appid: 1 }], dataRequest: {}, name: "items" });
+  assertThrows(() => behavior.methods.get.arguments.parse({ ...valid, data_request: {} }), ZodError, "data_request");
+  assertThrows(
+    () => behavior.methods.get.arguments.parse({ ...valid, dataRequest: { include_review: true } }),
+    ZodError,
+    "include_review",
+  );
+  // Exactly one known key per ID object.
+  assertThrows(() => behavior.methods.get.arguments.parse({ ids: [{ appid: 1, packageid: 2 }] }), ZodError);
+  assertThrows(() => behavior.methods.get.arguments.parse({ ids: [{ appId: 1 }] }), ZodError);
 });
 
 Deno.test("chunk splits evenly and keeps the remainder", () => {

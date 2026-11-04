@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { clone, fixtureResponse } from "../../fixtures/helpers.ts";
-import { type QueryPage, QueryPageSchema, TagListResponseSchema } from "./schemas.ts";
+import { GetItemsResponseSchema, type QueryPage, QueryPageSchema, TagListResponseSchema } from "./schemas.ts";
 import { itemTagids, toRow } from "./rows.ts";
 
 // Real parse of a captured Query page and the captured english tag list.
@@ -26,7 +26,9 @@ Deno.test("real item: Counter-Strike flattens with reviews, price, tags, platfor
   assertEquals(row.tagNames[0], names[String(row.tagids[0])]);
   assertEquals(row.windows, true);
   assertEquals(row.url, "https://store.steampowered.com/app/10");
-  assertEquals(row.releaseDate.length, 10);
+  // release.steam_release_date 973065600 in query.json = 2000-11-01 08:00 UTC.
+  assertEquals(row.releaseTimestamp, 973065600);
+  assertEquals(row.releaseDate, "2000-11-01");
 });
 
 Deno.test("absent review summary is null, never a defaulted 0", () => {
@@ -64,6 +66,8 @@ Deno.test("discount fields come from best_purchase_option", () => {
   assertEquals([row.price, row.originalPrice, row.discountPct], ["3.99", "4.99", 20]);
 });
 
+// The deck label pins the reference script's mapping (api-notes "Unverified": compat
+// category names were not checked against store pages). It guards the lookup, not the name.
 Deno.test("absent mac/steamos_linux mean false; deck category maps to a label", () => {
   const item = clone(cs);
   item.platforms = { windows: true, steam_deck_compat_category: 2 };
@@ -89,4 +93,26 @@ Deno.test("itemTagids prefers tags[] order and falls back to tagids", () => {
   assertEquals(itemTagids({ tags: [{ tagid: 2 }, { tagid: 1 }], tagids: [1, 2] }), [2, 1]);
   assertEquals(itemTagids({ tagids: [5] }), [5]);
   assertEquals(itemTagids({}), []);
+});
+
+Deno.test("reviewScoreLabel: the API's label wins; without one the score's english label is used", () => {
+  const item = clone(cs);
+  item.reviews = { summary_filtered: { review_score: 8, review_count: 400, percent_positive: 95 } };
+  assertEquals([toRow(item, names).reviewScore, toRow(item, names).reviewScoreLabel], [8, "Very Positive"]);
+  item.reviews = { summary_filtered: { review_count: 3, percent_positive: 100 } }; // score omitted = 0
+  assertEquals([toRow(item, names).reviewScore, toRow(item, names).reviewScoreLabel], [0, "No user reviews"]);
+  item.reviews = { summary_filtered: { review_score: 9, review_score_label: "Extrêmement positives" } };
+  assertEquals(toRow(item, names).reviewScoreLabel, "Extrêmement positives");
+});
+
+Deno.test("url: apps use app/<appid>; other item types use their store_url_path; none gives empty", () => {
+  // Captured GetItems results: a package (item_type 1) and a creator (item_type 5).
+  const items = GetItemsResponseSchema.parse(fixtureResponse("items.json")).store_items!;
+  const pkg = items.find((i) => i.item_type === 1)!;
+  const creator = items.find((i) => i.item_type === 5)!;
+  assertEquals(toRow(pkg).url, "https://store.steampowered.com/sub/7/");
+  assertEquals(toRow(creator).url, "https://store.steampowered.com/developer/supergiantgames");
+  const bare = clone(pkg);
+  delete bare.store_url_path;
+  assertEquals(toRow(bare).url, "");
 });

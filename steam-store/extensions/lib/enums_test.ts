@@ -24,6 +24,8 @@ Deno.test("unixToUtcDate converts in UTC, not local time", () => {
   assertEquals(unixToUtcDate(0), "");
 });
 
+// Pins the reference script's guess: api-notes lists the steam_deck_compat_category names
+// as unverified (not checked against store pages). Values 0–3 were observed live.
 Deno.test("DECK_COMPAT covers 0–3", () => {
   assertEquals([0, 1, 2, 3].map((n) => DECK_COMPAT[n]), ["Unknown", "Unsupported", "Playable", "Verified"]);
 });

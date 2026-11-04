@@ -6,6 +6,11 @@
  * request (100 verified in normal use, 250 also seen, ceiling unverified).
  * Items come back in request order; the stored result keeps that order.
  *
+ * Unknown or invalid IDs are not dropped: Steam answers them in place with a
+ * stub item (`success` != 1, e.g. 15, with `appid: 0` and `name: ""`), and
+ * the stored result keeps it so positions still line up with `ids`.
+ * Consumers must filter `success !== 1` themselves (`select` does).
+ *
  * Verification: schema-verified on captured responses for all five ID kinds.
  *
  * @module
@@ -26,7 +31,7 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const GetArgsSchema = z.object({
+const GetArgsSchema = z.strictObject({
   ids: z.array(StoreItemIdSchema).min(1).describe(
     'IDs to look up, e.g. [{"appid": 1145360}, {"packageid": 7}] — exactly one key per object',
   ),

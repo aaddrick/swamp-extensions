@@ -62,6 +62,14 @@ Deno.test("applyTagGroups adds a boolean and matched names, by tagid", () => {
   assertThrows(() => applyTagGroups(r, { name: [1] }, {}), Error, "collides");
 });
 
+Deno.test("applyTagGroups: a group with no matching tagids is false with no names", () => {
+  const r = row(1, { tagids: [19, 6650] });
+  const out = applyTagGroups(r, { sexual: [12095, 9130], empty: [] }, { "6650": "Nudity" });
+  assertEquals([out.sexual, out.sexualTags, out.empty, out.emptyTags], [false, [], false, []]);
+  // The input row is not mutated.
+  assertEquals("sexual" in r, false);
+});
+
 Deno.test("project: header overrides, list joins, boolean text", () => {
   const r = row(1, { developers: ["A", "B"], windows: true, mac: false });
   const { header, records } = project([r], [

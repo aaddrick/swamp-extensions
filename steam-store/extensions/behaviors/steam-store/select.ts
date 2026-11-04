@@ -35,7 +35,7 @@ const ColumnSchema = z.union([
   }),
 ]);
 
-const SelectArgsSchema = z.object({
+const SelectArgsSchema = z.strictObject({
   selector: z.string().min(1).optional().describe(
     "CEL predicate over a row, e.g. `reviewScore == 9 && reviewCount < 2000`. Omitted = keep every row",
   ),

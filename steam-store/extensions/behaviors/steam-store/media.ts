@@ -39,7 +39,7 @@ const GlobalArgsSchema = z.object({
 });
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-const DownloadArgsSchema = z.object({
+const DownloadArgsSchema = z.strictObject({
   ids: z.array(StoreItemIdSchema).min(1).describe('Items whose assets to fetch, e.g. [{"appid": 1145360}]'),
   assets: z.array(z.enum(ASSET_NAMES)).min(1).default(["header"]).describe("Asset names to download"),
   name: z.string().min(1).default("downloads").describe("Instance name for the download summary"),

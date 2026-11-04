@@ -5,7 +5,7 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { parse } from "@std/yaml";
-import { type Rec, testContext } from "../fixtures/helpers.ts";
+import { clone, type Rec, testContext } from "../fixtures/helpers.ts";
 import { DROP, KEEP, KEEP_IDS } from "../fixtures/near-miss.ts";
 import { behavior as select } from "../extensions/behaviors/steam-store/select.ts";
 
@@ -68,8 +68,16 @@ function selectArgs(maxReviews: number): Record<string, unknown> {
   return JSON.parse(raw.replace(/\$\{\{\s*inputs\.maxReviews\s*\}\}/g, String(maxReviews)));
 }
 
+const byAppid = (appid: number) => [...KEEP, ...DROP].find((i) => i.appid === appid)!;
+
+/**
+ * Catalog order fed to select: keepers deliberately out of sort order, with the
+ * 9002/9003 tie fed as 9003 first, so a missing or unstable sort shows.
+ */
+const FEED = [9004, 9101, 9102, 9103, 9003, 9104, 9105, 9106, 9001, 9107, 9108, 9002].map(byAppid);
+
 async function runSelect(maxReviews: number) {
-  const items = [...DROP, ...KEEP];
+  const items = FEED;
   const data: Rec[] = [
     {
       name: "scan-meta",
@@ -157,13 +165,78 @@ Deno.test("CSV header matches the steamstats column layout, sorted pct desc then
     "appid,name,review_count,percent_positive,price,original_price,discount_pct,release_date,developers," +
       "publishers,steam_deck,windows,mac,linux,non_game_tags,tags,short_description,url",
   );
-  const rows = t.getWrittenResources()[0].data.rows as Array<{ percentPositive: number; reviewCount: number }>;
-  for (let i = 1; i < rows.length; i++) {
-    const [a, b] = [rows[i - 1], rows[i]];
-    assert(
-      a.percentPositive > b.percentPositive ||
-        (a.percentPositive === b.percentPositive && a.reviewCount >= b.reviewCount),
-    );
-  }
+  // 9001 (97 %, 1999), then the (97 %, 1000) tie 9002/9003 in feed order (9003 was fed
+  // first: the sort is stable), then 9004 (95 %, 500). The feed order is 9004, 9003, 9001, 9002.
+  const rows = t.getWrittenResources()[0].data.rows as Array<{ appid: number }>;
+  assertEquals(rows.map((r) => r.appid), [9001, 9003, 9002, 9004]);
+  const csvIds = csv.split("\r\n").slice(1, -1).map((line) => line.split(",")[0]);
+  assertEquals(csvIds, ["9001", "9003", "9002", "9004"]);
   assertStringIncludes(csv, ",True,");
+});
+
+Deno.test("content descriptor 3 or 4 dropped, descriptor 1 (with 2) kept", async () => {
+  const ids = ((await runSelect(2000)).getWrittenResources()[0].data.rows as Array<{ appid: number }>).map((r) =>
+    r.appid
+  );
+  assert(ids.includes(9003), "descriptors [1, 2] must be kept");
+  assert(!ids.includes(9106), "descriptor 3 must be dropped");
+  assert(!ids.includes(9107), "descriptor 4 (with 2) must be dropped");
+});
+
+interface GateEnv {
+  clone(): GateEnv;
+  registerFunction(signature: string, fn: (...args: unknown[]) => unknown): GateEnv;
+  parse(expr: string): (vars: Record<string, unknown>) => unknown;
+}
+
+/**
+ * Evaluate the gate's `expr`, exactly as written in the YAML, in swamp's CEL
+ * environment. `data.latest(behavior, name)` is registered as a member
+ * function on the `data` map that records its arguments and returns
+ * `{attributes}`; `inputs.maxReviews` is bound as a variable.
+ */
+function evalGate(attributes: Record<string, unknown>, maxReviews: number) {
+  const expr = step("select", "gate").task.expr as string;
+  const base = testContext({ globalArgs: {} }).ctx.createCelEnvironment() as unknown as GateEnv;
+  const calls: unknown[][] = [];
+  const env = base.clone().registerFunction("map.latest(string, string): dyn", (_data, behaviorName, dataName) => {
+    calls.push([behaviorName, dataName]);
+    return { attributes: clone(attributes) };
+  });
+  const result = env.parse(expr)({ data: {}, inputs: { maxReviews } });
+  return { result, calls };
+}
+
+Deno.test("gate re-checks every row: true on the real select output, false for any offending row", async () => {
+  const max = wf.inputs.properties.maxReviews.default;
+  const written = (await runSelect(max)).getWrittenResources()[0].data as Record<string, unknown> & {
+    count: number;
+    rows: Array<Record<string, unknown>>;
+  };
+  assertEquals(written.count, KEEP.length);
+
+  const ok = evalGate(written, max);
+  assertEquals(ok.result, true);
+  // The gate reads the select step's own output: its behavior and instance name.
+  const sel = step("select", "select").task as unknown as { behaviorName: string; inputs: { name: string } };
+  assert(ok.calls.length > 0);
+  for (const c of ok.calls) assertEquals(c, [sel.behaviorName, sel.inputs.name]);
+
+  // One offending row among otherwise valid ones, per criterion. Row 1 is replaced each time.
+  const offenders: Array<[string, Record<string, unknown>]> = [
+    ["score 8", { reviewScore: 8 }],
+    ["reviewCount == maxReviews", { reviewCount: max }],
+    ["sexual tag group", { sexual: true }],
+    ["content descriptor 3", { contentDescriptorids: [3] }],
+    ["content descriptor 4", { contentDescriptorids: [2, 4] }],
+  ];
+  for (const [why, over] of offenders) {
+    const rows = written.rows.map((r, i) => (i === 1 ? { ...r, ...over } : r));
+    assertEquals(evalGate({ ...written, rows }, max).result, false, why);
+  }
+  // Empty output, and a count that disagrees with the rows, also fail.
+  assertEquals(evalGate({ ...written, count: 0, rows: [] }, max).result, false, "empty");
+  assertEquals(evalGate({ ...written, count: written.count + 1 }, max).result, false, "count mismatch");
+  // The bound comes from inputs.maxReviews, not a constant: 1999 reviews fails a 1999 bound.
+  assertEquals(evalGate(written, 1999).result, false, "maxReviews 1999");
 });

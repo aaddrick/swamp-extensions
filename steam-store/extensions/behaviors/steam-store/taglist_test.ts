@@ -1,4 +1,5 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { ZodError } from "npm:zod@4";
 import { fixture, fixtureResponse, stubFetch, testContext } from "../../../fixtures/helpers.ts";
 import { behavior, TAGLIST_INSTANCE } from "./taglist.ts";
 
@@ -58,4 +59,26 @@ Deno.test("empty response with no cache is an error, not an empty table", async 
   const t = testContext({ globalArgs: G });
   await assertRejects(() => behavior.methods.sync.execute({ force: false, _http: http }, t.ctx), Error, "empty");
   assertEquals(t.getWrittenResources(), []);
+});
+
+Deno.test("sync: a non-default language is sent and stored, and its hash is reused", async () => {
+  const FR = { ...G, language: "french" };
+  const first = stubFetch({ "/IStoreService/GetTagList/v1/": () => FULL });
+  const t = testContext({ globalArgs: FR });
+  await behavior.methods.sync.execute({ force: false, _http: first.http }, t.ctx);
+  assertEquals(first.calls[0].url.searchParams.get("language"), "french");
+  assertEquals(t.getWrittenResources()[0].data.language, "french");
+
+  // A cached French table offers its hash when syncing French.
+  const second = stubFetch({ "/IStoreService/GetTagList/v1/": () => EMPTY });
+  const t2 = testContext({ globalArgs: FR, storedResources: { [TAGLIST_INSTANCE]: cached("french") } });
+  await behavior.methods.sync.execute({ force: false, _http: second.http }, t2.ctx);
+  assertEquals(second.calls[0].url.searchParams.get("language"), "french");
+  assertEquals(second.calls[0].url.searchParams.get("have_version_hash"), HASH);
+  assertEquals(t2.getWrittenResources(), []);
+});
+
+Deno.test("sync arguments reject unknown keys (strict)", () => {
+  assertEquals(behavior.methods.sync.arguments.parse({}), { force: false });
+  assertThrows(() => behavior.methods.sync.arguments.parse({ force: true, froce: true }), ZodError, "froce");
 });

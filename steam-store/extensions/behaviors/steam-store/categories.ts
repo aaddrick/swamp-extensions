@@ -2,7 +2,11 @@
  * `@aaddrick/steam-store/categories` — `IStoreBrowseService/GetStoreCategories`.
  *
  * The ID → name table for `categories.*_categoryids` on store items. `type`
- * groups them: 0 store section, 1 player modes, 2 features, 3 controller.
+ * groups them; all four values occur in the capture, and the group labels are
+ * read off the captured names, not documented by Valve: 0 store section
+ * (Game demo, Downloadable Content, Mods), 1 player modes (Single-player,
+ * Co-op), 2 features (Additional High-Quality Audio), 3 controller (Full
+ * controller support).
  *
  * Verification: schema-verified on a captured response (72 categories).
  *
@@ -48,7 +52,7 @@ export const behavior = {
   methods: {
     sync: {
       description: "Fetch every store category in the configured language",
-      arguments: z.object({}),
+      arguments: z.strictObject({}),
       execute: async (args: HttpSeam, ctx: Ctx<GlobalArgs>): Promise<{ dataHandles: Handle[] }> => {
         const g = ctx.globalArgs;
         const raw = await callService(
