@@ -13,13 +13,17 @@ Deno.test("centsToDollars formats minor units and keeps absence distinct from fr
 Deno.test("parseCents parses 64-bit-as-string prices and rejects junk", () => {
   assertEquals(parseCents("1599"), 1599);
   assertEquals(parseCents(null), null);
-  assertThrows(() => parseCents("15.5"));
+  assertThrows(() => parseCents("15.5"), Error, "Not an integer price");
+  assertThrows(() => parseCents(15.5), Error, "Not an integer price");
 });
 
 Deno.test("unixToUtcDate converts in UTC, not local time", () => {
   assertEquals(unixToUtcDate(1600353507), "2020-09-17");
-  // 23:30 UTC stays on the UTC date whatever the host timezone.
+  // The pair covers both sides of UTC: 23:30 UTC is already the next local day east of
+  // UTC, and 00:30 UTC is still the previous local day west of UTC (e.g. America/New_York).
+  // A local-time conversion fails one of them on any host that is not on UTC.
   assertEquals(unixToUtcDate(Date.UTC(2026, 2, 13, 23, 30) / 1000), "2026-03-13");
+  assertEquals(unixToUtcDate(Date.UTC(2026, 2, 14, 0, 30) / 1000), "2026-03-14");
   assertEquals(unixToUtcDate(undefined), "");
   assertEquals(unixToUtcDate(0), "");
 });

@@ -1,8 +1,11 @@
 /**
  * Near-miss store items, each one unit from a cutoff of the find-op-games
- * criteria. Every item is a real captured StoreItem (appid 10 from
- * `query.json`) with only the fields under test changed, so the real parser
- * and row builder handle them.
+ * criteria. Every item is cloned from a real captured StoreItem (appid 10
+ * from `query.json`), so the real parser and row builder handle them.
+ * `make()` always replaces `appid`, `id`, `name`, the review summary (or
+ * deletes `reviews`), `tagids` and `tags` (weights synthesised), and deletes
+ * `content_descriptorids` unless descriptors are given. Every other field is
+ * the captured item's.
  *
  * @module
  */

@@ -50,6 +50,22 @@ Deno.test("categories.sync: real captured list → 72 entries keyed by id", asyn
   assertEquals(byId["28"], { name: "Full controller support", type: 3, internal_name: "Full Controller Support" });
 });
 
+Deno.test("categories.sync: a category without `type` stores type null", async () => {
+  // Derived from the capture: Steam omits default values, so an absent `type`
+  // must become null, not be dropped or defaulted. Hand-edited copy of category 2.
+  const captured = fixture<{ response: { categories: Array<Record<string, unknown>> } }>("categories.json");
+  const single = captured.response.categories.find((c) => c.categoryid === 2)!;
+  delete single.type;
+  const { http } = stubFetch({
+    "/IStoreBrowseService/GetStoreCategories/v1/": () => ({ response: { categories: [single] } }),
+  });
+  const t = testContext({ globalArgs: { language: "english", baseUrl: API } });
+  await categories.methods.sync.execute({ _http: http }, t.ctx);
+  const [w] = t.getWrittenResources();
+  assertEquals(w.data.byId, { "2": { name: "Single-player", type: null, internal_name: "Single-player" } });
+  assertEquals(w.data.count, 1);
+});
+
 Deno.test("categories.sync: an empty category list is an error and nothing is written", async () => {
   const { http } = stubFetch({
     "/IStoreBrowseService/GetStoreCategories/v1/": () => ({ response: { categories: [] } }),
@@ -74,7 +90,9 @@ Deno.test("players.get: real 404 / result 42 is a no-match error, never 0 player
   const err = await assertRejects(() => players.methods.get.execute({ appid: 999999999, _http: http }, t.ctx));
   assertInstanceOf(err, SteamResultError);
   assertEquals(err.result, 42);
+  assertEquals(err.message, "No player data for appid 999999999 (HTTP 404, result 42 = no match)");
   assertEquals(calls.length, 1);
+  assertEquals(calls[0].url.searchParams.get("appid"), "999999999");
   assertEquals(t.getWrittenResources(), []);
 });
 
@@ -104,7 +122,8 @@ Deno.test("players.get: a non-404 HTTP error (403) is rethrown, not reported as 
 });
 
 Deno.test("players.get: HTTP 200 with a non-OK result is an error carrying that result", async () => {
-  const { http } = stubFetch({ [PLAYERS]: () => ({ response: { result: 2 } }) });
+  // player_count present, so only the result check can reject this body.
+  const { http } = stubFetch({ [PLAYERS]: () => ({ response: { result: 2, player_count: 5 } }) });
   const t = testContext({ globalArgs: { baseUrl: API } });
   const err = await assertRejects(
     () => players.methods.get.execute({ appid: 570, _http: http }, t.ctx),
@@ -162,7 +181,7 @@ Deno.test("details.get: filters are comma-joined", async () => {
 });
 
 Deno.test("details.get: a response with no entry for the requested appid is an error", async () => {
-  // Hand-written: the captured success:false shape, keyed by a different appid.
+  // Hand-written: a success:true entry keyed by a different appid than requested.
   const { http } = stubFetch({ "/api/appdetails": () => ({ "20": { success: true, data: {} } }) });
   const t = testContext({ globalArgs: { cc: "us", l: "english", baseUrl: STORE } });
   await assertRejects(

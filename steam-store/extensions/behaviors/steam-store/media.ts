@@ -8,6 +8,10 @@
  * use other, unverified routes and are deliberately not implemented; see
  * `docs/api-notes.md`.
  *
+ * Verification: URL construction verified live (Hades `header.jpg` → 200);
+ * filename resolution schema-verified on a captured GetItems response; the
+ * download itself unit-tested against a stub CDN.
+ *
  * @module
  */
 import { z } from "npm:zod@4";

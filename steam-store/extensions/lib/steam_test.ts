@@ -1,9 +1,10 @@
 import { assert, assertEquals, assertRejects, assertStrictEquals, assertStringIncludes } from "@std/assert";
-import { hang, json, stubFetch, UnroutedRequestError } from "../../fixtures/helpers.ts";
+import { hang, json, settlesWithin, stubFetch, UnroutedRequestError } from "../../fixtures/helpers.ts";
 import {
   buildQueryUrl,
   buildServiceUrl,
   callService,
+  defaultSleep,
   getBytes,
   getJson,
   hashJson,
@@ -76,8 +77,8 @@ Deno.test("non-retryable status fails on the first attempt with status and body"
   assertEquals(err.body, { response: { result: 42 } });
 });
 
-Deno.test("HTTP 400 and 405 are not retried", async () => {
-  for (const status of [400, 405]) {
+Deno.test("HTTP 400, 403 and 405 are not retried", async () => {
+  for (const status of [400, 403, 405]) {
     const { http, calls } = stubFetch({ "/m/": () => new Response("bad", { status }) });
     const err = await assertRejects(() => callService(BASE, "m/", {}, http), SteamHttpError);
     assertEquals([calls.length, err.status, err.body], [1, status, "bad"]);
@@ -99,6 +100,32 @@ Deno.test("parseRetryAfter handles seconds, dates and junk", () => {
   assertEquals(parseRetryAfter("Thu, 01 Jan 1970 00:01:00 GMT", 0), 60_000);
   // A date already in the past means "retry now", never a negative wait.
   assertEquals(parseRetryAfter("Thu, 01 Jan 1970 00:00:00 GMT", 60_000), 0);
+  // Negative seconds are not a delay. (V8's Date.parse then reads "-5" as a date
+  // in 2001, which is in the past, so the result is 0. Pins current behavior.)
+  assertEquals(parseRetryAfter("-5"), 0);
+});
+
+Deno.test("429 Retry-After as an HTTP date is resolved against the injected clock", async () => {
+  // 90 s after the injected "now". The date is far from the real clock, so code
+  // that ignored `now` would see a past date and fall back to the 10 s backoff.
+  const now = Date.parse("Mon, 01 Jan 2001 12:00:00 GMT");
+  const { http, sleeps } = stubFetch({
+    "/m/": [() => json({}, 429, { "retry-after": "Mon, 01 Jan 2001 12:01:30 GMT" }), () => ({ response: {} })],
+  });
+  await callService(BASE, "m/", {}, { ...http, now: () => now });
+  assertEquals(sleeps, [90_000]);
+});
+
+Deno.test("getBytes: 429 Retry-After longer than the backoff is honoured", async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const { http, calls, sleeps } = stubFetch({
+    "/a.jpg": [
+      () => new Response("slow down", { status: 429, headers: { "retry-after": "75" } }),
+      () => new Response(bytes, { status: 200, headers: { "content-type": "image/jpeg" } }),
+    ],
+  });
+  assertEquals(await getBytes(`${BASE}/a.jpg`, http), { bytes, contentType: "image/jpeg" });
+  assertEquals([calls.length, sleeps], [2, [75_000]]);
 });
 
 Deno.test("an aborted signal stops retrying", async () => {
@@ -205,11 +232,16 @@ Deno.test("429 Retry-After shorter than the backoff does not shorten the wait", 
 Deno.test("a request that exceeds timeoutMs is aborted and retried as a TimeoutError", async () => {
   const reasons: string[] = [];
   const { http, calls, sleeps } = stubFetch({ "/m/": [hang, () => ({ response: { ok: 1 } })] });
-  const out = await callService(BASE, "m/", {}, {
-    ...http,
-    timeoutMs: 5,
-    onRetry: ({ reason }) => void reasons.push(reason),
-  });
+  // Without the timeout `hang` never settles; the deadline turns that into a plain failure.
+  const out = await settlesWithin(
+    callService(BASE, "m/", {}, {
+      ...http,
+      timeoutMs: 5,
+      onRetry: ({ reason }) => void reasons.push(reason),
+    }),
+    2_000,
+    "callService with a hanging request",
+  );
   assertEquals(out, { ok: 1 });
   assertEquals([calls.length, sleeps], [2, [10_000]]);
   assertEquals(reasons.length, 1);
@@ -235,7 +267,7 @@ Deno.test("a caller abort during a request stops retrying with the abort reason"
   assertEquals([calls.length, sleeps], [1, []]);
 });
 
-Deno.test("error messages truncate long URLs; SteamHttpError.url keeps the full URL", async () => {
+Deno.test("error messages truncate long URLs; SteamHttpError.url and SteamRetryExhaustedError.url keep the full URL", async () => {
   const input = { q: "x".repeat(300), tail: "TAILMARK" };
   const url = buildServiceUrl(BASE, "m/", input);
   const expected = `${url.slice(0, 200)}…`;
@@ -250,6 +282,7 @@ Deno.test("error messages truncate long URLs; SteamHttpError.url keeps the full 
   const exhausted = await assertRejects(() => callService(BASE, "m/", input, down.http), SteamRetryExhaustedError);
   assertEquals(exhausted.message, `Failed after 6 attempts: ${expected} (last error: HTTP 503)`);
   assertEquals(exhausted.message.includes("TAILMARK"), false);
+  assertEquals(exhausted.url, url);
 });
 
 Deno.test("getBytes: 404 fails on the first attempt with status and body text", async () => {
@@ -281,4 +314,66 @@ Deno.test('getJson: a JSON `null` body is retried with reason "unreachable" (pin
   const out = await getJson(`${BASE}/j`, { ...http, onRetry: ({ reason }) => void reasons.push(reason) });
   assertEquals(out, { a: 1 });
   assertEquals([calls.length, sleeps, reasons], [2, [10_000], ["unreachable"]]);
+});
+
+Deno.test("defaultSleep resolves after the wait when not aborted", async () => {
+  const ac = new AbortController();
+  assertEquals(await settlesWithin(defaultSleep(5, ac.signal), 2_000, "defaultSleep(5)"), undefined);
+  // Aborting after the wait finished changes nothing (the listener is gone; no late rejection).
+  ac.abort(new Error("late"));
+});
+
+Deno.test("defaultSleep: an already-aborted signal rejects at once with its reason", async () => {
+  const ac = new AbortController();
+  const reason = new Error("already cancelled");
+  ac.abort(reason);
+  const err = await assertRejects(
+    () => settlesWithin(defaultSleep(60_000, ac.signal), 500, "defaultSleep on an aborted signal"),
+    Error,
+    "already cancelled",
+  );
+  assertStrictEquals(err, reason);
+});
+
+Deno.test("defaultSleep: an abort mid-wait rejects with the reason and clears the timer", async () => {
+  const ac = new AbortController();
+  const reason = new Error("cancelled mid-wait");
+  const sleeping = defaultSleep(60_000, ac.signal);
+  setTimeout(() => ac.abort(reason), 1);
+  const err = await assertRejects(
+    () => settlesWithin(sleeping, 2_000, "defaultSleep aborted mid-wait"),
+    Error,
+    "cancelled mid-wait",
+  );
+  assertStrictEquals(err, reason);
+  // A 60 s timer left behind would also fail this test via Deno's op sanitizer.
+});
+
+Deno.test("callService without an injected sleep: an abort during the backoff wait stops it", async () => {
+  const ac = new AbortController();
+  const reason = new Error("cancelled during backoff");
+  const { http, calls } = stubFetch({ "/m/": [() => json({}, 503), () => ({ response: { ok: 1 } })] });
+  const { sleep: _injected, ...noSleep } = http;
+  const retries: number[] = [];
+  const err = await assertRejects(
+    () =>
+      settlesWithin(
+        callService(BASE, "m/", {}, {
+          ...noSleep,
+          signal: ac.signal,
+          retryDelaysMs: [60_000],
+          // Abort after the real wait has started, not before it.
+          onRetry: ({ delayMs }) => {
+            retries.push(delayMs);
+            setTimeout(() => ac.abort(reason), 1);
+          },
+        }),
+        2_000,
+        "callService during the backoff wait",
+      ),
+    Error,
+    "cancelled during backoff",
+  );
+  assertStrictEquals(err, reason);
+  assertEquals([calls.length, retries], [1, [60_000]]);
 });

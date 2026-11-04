@@ -90,8 +90,28 @@ Deno.test("download: a tag (empty asset_url_format) and a failed item are report
     t.ctx,
   );
   assertEquals(calls.length, 1);
-  const { missing } = t.getWrittenResources()[0].data as { missing: Array<{ reason: string }> };
-  assertEquals(missing.map((m) => m.reason), ["no asset_url_format", "item success 15"]);
+  // Full entries: each `missing` row carries the ID it was requested with, in request order.
+  assertEquals(t.getWrittenResources()[0].data, {
+    downloaded: [],
+    missing: [
+      { id: { tagid: 42804 }, asset: "header", reason: "no asset_url_format" },
+      { id: { appid: 999999999 }, asset: "header", reason: "item success 15" },
+    ],
+  });
+});
+
+Deno.test("download: non-default language and country are sent as the GetItems context", async () => {
+  const items = fixture<{ response: { store_items: unknown[] } }>("items.json").response.store_items;
+  const { http, calls } = stubFetch({
+    "/IStoreBrowseService/GetItems/v1/": () => ({ response: { store_items: [items[3]] } }),
+  });
+  const t = testContext({ globalArgs: { ...G, language: "german", countryCode: "DE" } });
+  await behavior.methods.download.execute(
+    { ids: [{ tagid: 42804 }], assets: ["header"], name: "dl", _http: http },
+    t.ctx,
+  );
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].inputJson!.context, { language: "german", country_code: "DE" });
 });
 
 Deno.test("download: a CDN 404 fails the run instead of writing an empty image", async () => {

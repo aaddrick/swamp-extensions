@@ -42,7 +42,15 @@ Deno.test("get: all five ID kinds against the real captured response, order pres
     context: { language: "english", country_code: "US" },
     data_request: { include_assets: true },
   });
-  assertEquals(t.getLogsByLevel("warning").length, 1);
+  assertEquals(calls[0].url.origin, G.baseUrl);
+  // The stored result records what was asked for, in request order.
+  assertEquals([w.specName, w.name], ["items", "items"]);
+  assertEquals(w.data.ids, ids);
+  assertEquals(w.data.dataRequest, { include_assets: true });
+  // One stub item: one warning naming the count.
+  const warnings = t.getLogsByLevel("warning") as Array<{ message: string; args: unknown[] }>;
+  assertEquals(warnings.length, 1);
+  assertEquals(warnings[0].args, [{ failed: 1, total: 6 }]);
 });
 
 Deno.test("get: chunks at 100 IDs per request and concatenates in order", async () => {

@@ -80,8 +80,12 @@ export interface StubOptions {
   /**
    * Called for every unrouted request. The default leaves an unhandled
    * rejection, which makes Deno fail the test module even when the code under
-   * test (or an untyped `assertRejects`) swallows the error. Override only in
-   * a test that exercises unrouted requests on purpose.
+   * test (or an untyped `assertRejects`) swallows the error. Deno then stops
+   * the module: it reports an uncaught error for the file, and the test that
+   * made the request plus every later test in the same file are reported as
+   * "cancelled", not run. So one stray request hides the results of the rest
+   * of the file; fix it first. Override only in a test that exercises
+   * unrouted requests on purpose.
    */
   onUnrouted?: (err: UnroutedRequestError) => void;
 }
@@ -99,6 +103,10 @@ function failModule(err: UnroutedRequestError): void {
  * {@link UnroutedRequestError} after one call instead of retrying it, and any
  * later request fails before it is sent), and by default it also fails the
  * test module (see {@link StubOptions.onUnrouted}).
+ *
+ * Passed to a behavior as `_http`, the stub's signal does not replace
+ * `ctx.signal`: `httpOptions` combines the two, so a test can still cancel the
+ * run through the context (see {@link testContext}'s `signal`).
  */
 export function stubFetch(
   routes: Record<string, Handler | Handler[]>,
@@ -158,13 +166,22 @@ export interface Rec {
   attributes: Record<string, unknown>;
 }
 
-/** Build a test context, plus `readModelData` records by behavior name and a `deleteResource` recorder. */
+/**
+ * Build a test context, plus `readModelData` records by behavior name and a
+ * `deleteResource` recorder. `signal` becomes `ctx.signal` (default: a signal
+ * that never aborts), so a test can cancel a run the way swamp does.
+ */
 export function testContext<G extends object>(opts: {
   globalArgs: G;
   storedResources?: Record<string, Record<string, unknown>>;
   modelData?: Record<string, Rec[]>;
+  signal?: AbortSignal;
 }) {
-  const result = createModelTestContext({ globalArgs: opts.globalArgs, storedResources: opts.storedResources });
+  const result = createModelTestContext({
+    globalArgs: opts.globalArgs,
+    storedResources: opts.storedResources,
+    signal: opts.signal,
+  });
   const deleted: string[] = [];
   // deno-lint-ignore no-explicit-any
   const ctx = result.context as any as Omit<typeof result.context, "readModelData"> & {
@@ -178,6 +195,20 @@ export function testContext<G extends object>(opts: {
   ctx.readModelData = (name: string, spec?: string) =>
     Promise.resolve((opts.modelData?.[name] ?? []).filter((r) => spec === undefined || r.specName === spec));
   return { ...result, ctx, getDeletedResources: () => [...deleted] };
+}
+
+/**
+ * Resolve or reject as `promise` does, but reject with a clear error if it has
+ * not settled within `ms` of real time. Use it around anything that could hang
+ * under a mutation (a lost abort listener, a missing timeout), so the test
+ * fails on its own timer instead of relying on Deno's pending-promise check.
+ */
+export function settlesWithin<T>(promise: Promise<T>, ms: number, what = "promise"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
 /** Deep clone. */

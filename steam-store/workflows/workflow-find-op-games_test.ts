@@ -209,11 +209,15 @@ function evalGate(attributes: Record<string, unknown>, maxReviews: number) {
 
 Deno.test("gate re-checks every row: true on the real select output, false for any offending row", async () => {
   const max = wf.inputs.properties.maxReviews.default;
-  const written = (await runSelect(max)).getWrittenResources()[0].data as Record<string, unknown> & {
+  const [resource] = (await runSelect(max)).getWrittenResources();
+  const written = resource.data as Record<string, unknown> & {
     count: number;
     rows: Array<Record<string, unknown>>;
   };
   assertEquals(written.count, KEEP.length);
+  // select really writes the instance the gate reads: the rows resource under the step's `name`.
+  const selInputs = (step("select", "select").task as unknown as { inputs: { name: string } }).inputs;
+  assertEquals([resource.specName, resource.name], ["rows", selInputs.name]);
 
   const ok = evalGate(written, max);
   assertEquals(ok.result, true);
@@ -236,7 +240,8 @@ Deno.test("gate re-checks every row: true on the real select output, false for a
   }
   // Empty output, and a count that disagrees with the rows, also fail.
   assertEquals(evalGate({ ...written, count: 0, rows: [] }, max).result, false, "empty");
-  assertEquals(evalGate({ ...written, count: written.count + 1 }, max).result, false, "count mismatch");
+  assertEquals(evalGate({ ...written, count: written.count + 1 }, max).result, false, "count above rows");
+  assertEquals(evalGate({ ...written, count: written.count - 1 }, max).result, false, "count below rows");
   // The bound comes from inputs.maxReviews, not a constant: 1999 reviews fails a 1999 bound.
   assertEquals(evalGate(written, 1999).result, false, "maxReviews 1999");
 });

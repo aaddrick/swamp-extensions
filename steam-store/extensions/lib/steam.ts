@@ -5,13 +5,14 @@
  *   `input_json` query parameter holding URL-encoded JSON.
  * - Service payloads are wrapped in `{"response": {...}}`; {@link callService}
  *   unwraps it.
- * - Transient failures (network errors, timeouts, HTTP 429/5xx, unparseable
+ * - Transient failures (network errors, timeouts, HTTP 408/429/5xx, unparseable
  *   bodies, a missing `.response`) are retried: one attempt plus 5 retries,
- *   waiting 10, 20, 30, 40 and 50 s between them. Other HTTP errors (400,
- *   404, 405, ...) fail immediately with the parsed body attached.
+ *   waiting 10, 20, 30, 40 and 50 s between them, or longer when a
+ *   `Retry-After` header asks for more. Other HTTP errors (400, 403, 404,
+ *   405, ...) fail immediately with the parsed body attached.
  *
- * The `fetch`, `sleep` and base URLs are injectable so tests never touch the
- * network.
+ * The `fetch`, `sleep`, clock and base URLs are injectable so tests never
+ * touch the network or wait for real time.
  *
  * @module
  */
@@ -42,6 +43,8 @@ export interface HttpOptions {
   timeoutMs?: number;
   /** Cancels in-flight requests and backoff waits. */
   signal?: AbortSignal;
+  /** Clock used to resolve an HTTP-date `Retry-After`. Defaults to `Date.now`. */
+  now?: () => number;
   /** Called before each retry with a human-readable reason. */
   onRetry?: (info: { attempt: number; delayMs: number; reason: string; url: string }) => void;
 }
@@ -68,11 +71,14 @@ export class SteamHttpError extends Error {
 export class SteamRetryExhaustedError extends Error {
   /** Number of attempts made. */
   readonly attempts: number;
+  /** Request URL (full; the message carries a truncated copy). */
+  readonly url: string;
   /** Create an error after the last attempt. */
   constructor(url: string, attempts: number, lastReason: string) {
     super(`Failed after ${attempts} attempts: ${redactUrl(url)} (last error: ${lastReason})`);
     this.name = "SteamRetryExhaustedError";
     this.attempts = attempts;
+    this.url = url;
   }
 }
 
@@ -211,7 +217,7 @@ function fetchJson<T>(
         return {
           ok: false,
           reason: `HTTP ${res.status}`,
-          retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
+          retryAfterMs: parseRetryAfter(res.headers.get("retry-after"), (opts.now ?? Date.now)()),
         };
       }
       throw new SteamHttpError(url, res.status, body.parsed ? body.json : body.text);
@@ -267,7 +273,7 @@ export function getBytes(
         return {
           ok: false,
           reason: `HTTP ${res.status}`,
-          retryAfterMs: parseRetryAfter(res.headers.get("retry-after")),
+          retryAfterMs: parseRetryAfter(res.headers.get("retry-after"), (opts.now ?? Date.now)()),
         };
       }
       throw new SteamHttpError(url, res.status, text);

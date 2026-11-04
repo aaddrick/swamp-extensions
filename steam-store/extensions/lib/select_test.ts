@@ -50,6 +50,24 @@ Deno.test("sortRows: stable multi-key, desc, nulls last", () => {
   assertThrows(() => sortRows(rows, [["percent", "desc"]]), Error, "not a row field");
 });
 
+Deno.test("sortRows: strings ascending by code unit, fed out of order", () => {
+  const rows = [row(1, { name: "beta" }), row(2, { name: "Zeta" }), row(3, { name: "alpha" })];
+  // Code-unit order: uppercase before lowercase.
+  assertEquals(sortRows(rows, [["name", "asc"]]).map((r) => r.name), ["Zeta", "alpha", "beta"]);
+  assertEquals(sortRows(rows, [["name", "desc"]]).map((r) => r.name), ["beta", "alpha", "Zeta"]);
+});
+
+Deno.test("sortRows: booleans sort false < true; desc puts true first, stable within a value", () => {
+  const rows = [row(1, { mac: false }), row(2, { mac: true }), row(3, { mac: false }), row(4, { mac: true })];
+  assertEquals(sortRows(rows, [["mac", "desc"]]).map((r) => r.appid), [2, 4, 1, 3]);
+  assertEquals(sortRows(rows, [["mac", "asc"]]).map((r) => r.appid), [1, 3, 2, 4]);
+});
+
+Deno.test("sortRows: nulls sort last in ascending order too", () => {
+  const rows = [row(1, { reviewCount: null }), row(2, { reviewCount: 50 }), row(3, { reviewCount: 7 })];
+  assertEquals(sortRows(rows, [["reviewCount", "asc"]]).map((r) => r.appid), [3, 2, 1]);
+});
+
 Deno.test("applyTagGroups adds a boolean and matched names, by tagid", () => {
   const r = row(1, { tagids: [19, 12095, 84] });
   const out = applyTagGroups(r, { sexual: [12095, 9130], nonGame: [84] }, { "84": "Design, Illustration" });
@@ -59,7 +77,11 @@ Deno.test("applyTagGroups adds a boolean and matched names, by tagid", () => {
     true,
     ["Design, Illustration"],
   ]);
-  assertThrows(() => applyTagGroups(r, { name: [1] }, {}), Error, "collides");
+  assertThrows(() => applyTagGroups(r, { name: [1] }, {}), Error, 'collides with existing row field "name"');
+  // The generated `<group>Tags` field collides too, e.g. applying a group twice.
+  const once = applyTagGroups(row(1), { adult: [1] }, {});
+  assertThrows(() => applyTagGroups(once, { adultTags: [2] }, {}), Error, 'existing row field "adultTags"');
+  assertThrows(() => applyTagGroups({ ...row(1), adultTags: [] }, { adult: [1] }, {}), Error, '"adultTags"');
 });
 
 Deno.test("applyTagGroups: a group with no matching tagids is false with no names", () => {
@@ -80,11 +102,22 @@ Deno.test("project: header overrides, list joins, boolean text", () => {
   ], { booleans: ["True", "False"] });
   assertEquals(header, ["appid", "developers", "win", "mac"]);
   assertEquals(records, [["1", "A; B", "True", "False"]]);
-  assertThrows(() => project([r], ["nope"]), Error, "not a row field");
+  assertThrows(() => project([r], ["nope"]), Error, 'Column field "nope" is not a row field');
+});
+
+Deno.test("project: without columns, every field of the first row in row order", () => {
+  const r = { appid: 7, name: "Seven", tagNames: ["A", "B"], mac: true, price: null };
+  const { header, records } = project([r as unknown as Row], undefined);
+  assertEquals(header, ["appid", "name", "tagNames", "mac", "price"]);
+  assertEquals(records, [["7", "Seven", "A, B", "true", ""]]);
+  assertEquals(project([], undefined), { header: [], records: [] });
 });
 
 Deno.test("CSV quotes commas, quotes and embedded newlines; CRLF records", () => {
   assertEquals(csvField('say "hi"'), '"say ""hi"""');
   assertEquals(csvField("a\nb"), '"a\nb"');
+  // A lone CR is a line break too (RFC 4180), not only CRLF or LF.
+  assertEquals(csvField("a\rb"), '"a\rb"');
+  assertEquals(csvField("plain"), "plain");
   assertEquals(toCsv(["a", "b"], [["1, 2", "x"]]), 'a,b\r\n"1, 2",x\r\n');
 });

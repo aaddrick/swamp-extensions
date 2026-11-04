@@ -53,17 +53,23 @@ API yet (plan step 8, opt-in).
 - **Tag items** (`{"tagid": N}`) return `asset_url_format: ""`; `media` reports
   them as having no assets.
 - **players**: nonexistent appid → HTTP 404 `{"response":{"result":42}}`.
-  `players` treats any 404 as no match (even with a non-JSON body); every other
-  non-200 status is rethrown as an HTTP error, never reported as result 42.
+  `players` treats any 404 as no match (even with a non-JSON body). Other
+  non-retryable statuses (e.g. 403) are rethrown as `SteamHttpError`; 408, 429
+  and 5xx are retried with backoff and, if they persist, fail with
+  `SteamRetryExhaustedError`. None of them is reported as result 42. A 200
+  whose `result` is not 1 is an error carrying that result.
 - **GetStoreCategories `type`**: the capture has 5 × type 0 (Game demo,
   Downloadable Content, Mods), 13 × type 1 (Single-player, Co-op, …), 46 ×
   type 2 (features, e.g. Additional High-Quality Audio), 8 × type 3
   (controller support). The group labels are read off those names; Valve does
-  not document them.
+  not document them. Every captured category has a `type`; one without it
+  (Steam omits defaults) is stored with `type: null` (unit-tested on a
+  capture-derived entry with `type` removed).
 - **appdetails**: comma-separated `appids` → 400 unless `filters=price_overview`.
   Without `cc`, currency follows the caller's IP. Nonexistent app →
   `{"<id>": {"success": false}}`. The ~200 requests / 5 min limit is widely cited
-  and unverified; 429 is retried, honouring `Retry-After`.
+  and unverified; 429 is retried with backoff, waiting longer when
+  `Retry-After` asks for more than the backoff step.
 
 ## Unverified (carried forward)
 
