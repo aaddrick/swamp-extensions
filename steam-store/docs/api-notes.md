@@ -1,0 +1,87 @@
+# API notes
+
+Distilled from the reference spec at `steamstats/docs/api/` (observed
+2026-11-03). None of these Steam store endpoints are documented by Valve; any
+of this can change without notice.
+
+## Conventions (Steam service methods)
+
+- Host `https://api.steampowered.com/`, path `/{Interface}/{Method}/v{N}/`.
+- GET only (POST → 405). No API key.
+- Protobuf-backed methods take one `input_json` parameter (URL-encoded JSON).
+  Invalid JSON → 400. **Unknown fields are silently ignored** — an unknown
+  `type_filters` key behaves like no filter. The toolkit's arg schemas are
+  strict for this reason.
+- Payloads are wrapped in `{"response": {...}}`. Default values (false, 0, [])
+  are omitted, so every field is optional.
+- 64-bit integers (prices in cents) arrive as JSON strings.
+
+## Endpoints in the toolkit
+
+| Behavior | Endpoint | Verification |
+|---|---|---|
+| `catalog` | `IStoreQueryService/Query/v1` | schema-verified on a captured page; paging and sort stability observed live by the reference project |
+| `taglist` | `IStoreService/GetTagList/v1` | schema-verified on captured full and empty (`have_version_hash`) responses |
+| `items` | `IStoreBrowseService/GetItems/v1` | schema-verified on a capture covering all five ID kinds plus a nonexistent appid |
+| `media` | CDN `shared.akamai.steamstatic.com/store_item_assets/` + `asset_url_format` | URL construction verified live (Hades `header.jpg` → 200); unit-tested against a stub |
+| `categories` | `IStoreBrowseService/GetStoreCategories/v1` | schema-verified on a capture (72 categories) |
+| `players` | `ISteamUserStats/GetNumberOfCurrentPlayers/v1` | schema-verified on captured 200 and 404 responses |
+| `details` | `store.steampowered.com/api/appdetails` | schema-verified on captured success and `success: false` responses |
+
+No behavior has been smoke-tested end to end through `swamp` against the live
+API yet (plan step 8, opt-in).
+
+## Behaviour worth knowing
+
+- **Query `sort`**: omitted = random order per request (paging skips and
+  repeats); 1 = same set, order varies; 2 = stable, appid ascending; 4 =
+  stable, roughly newest first; 3 and 5–13 unstable. None sorts by review count.
+- **Query `count`** is clamped to 1000. `start` past the end → 200 with
+  `count: 0` and no `ids` / `store_items`.
+- **Query `include_videos`** returned the same total as no filter: probably not
+  a recognised key. Exposed, documented as a no-op.
+- **Omitting `data_request`** returns `metadata` + `ids` only; `{}` returns base
+  fields.
+- **GetTagList** without `language` returns `{"response": {}}` — identical to
+  the "unchanged" answer for a matching `have_version_hash`. `taglist` always
+  sends `language` and only offers a hash cached for the same language.
+- **GetItems**: nonexistent appid → `success: 15`, `appid: 0`, empty name.
+  Order matches the request. 100 IDs per call verified, 250 seen, ceiling
+  unverified; chunked at 100.
+- **Tag items** (`{"tagid": N}`) return `asset_url_format: ""`; `media` reports
+  them as having no assets.
+- **players**: nonexistent appid → HTTP 404 `{"response":{"result":42}}`.
+- **appdetails**: comma-separated `appids` → 400 unless `filters=price_overview`.
+  Without `cc`, currency follows the caller's IP. Nonexistent app →
+  `{"<id>": {"success": false}}`. The ~200 requests / 5 min limit is widely cited
+  and unverified; 429 is retried, honouring `Retry-After`.
+
+## Unverified (carried forward)
+
+| Item | Status |
+|---|---|
+| `review_score` 1 and 2 labels | not observed |
+| `item_type` 3, app `type` 12 | seen/assumed, meaning unknown |
+| `steam_deck_compat_category` names | from the reference script's mapping, not checked against store pages |
+| `steam_os/frame/machine_compat_category` scales | unknown |
+| `content_descriptorids` names | Valve's standard set from the store UI; no API returns them |
+| `elanguage` mapping | partly unverified |
+| Query filters beyond `type_filters` / `released_only` | likely exist; untested, not exposed |
+| GetItems batch ceiling | unverified |
+| Rate limits (all endpoints) | none hit at ~1 req / 5 s; actual limits unknown |
+
+## Not implemented (by design, until verified live)
+
+- **Screenshot and trailer URLs** (`include_screenshots` / `include_trailers`
+  return paths, but the download route was not verified). Fetch the data via
+  `items` meanwhile.
+- **`community_icon`**: a bare hash, not a filename, so the `asset_url_format`
+  route does not apply. The plan listed it among `media` asset names; it was
+  left out for this reason.
+
+## Excluded endpoints
+
+- `store.steampowered.com/appreviews/{appid}` — returns 302 to the store front
+  page (broken). The same summary is in Query/GetItems `reviews.summary_filtered`.
+- SteamSpy — third-party estimates that differ from Steam's numbers; not the
+  storefront API.

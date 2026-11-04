@@ -1,0 +1,23 @@
+manifestVersion: 1
+name: "@aaddrick/steam-store"
+version: "2026.11.03.1"
+license: MIT
+description: "Read-only toolkit over the Steam storefront Web API: catalog query/scan, items, tags, categories, players, appdetails, CDN images, and a generic CEL selector."
+repository: https://github.com/aaddrick/steam-store
+additionalFiles:
+  - README.md
+  - LICENSE
+behaviors:
+  - steam-store/catalog.ts
+  - steam-store/taglist.ts
+  - steam-store/items.ts
+  - steam-store/media.ts
+  - steam-store/categories.ts
+  - steam-store/players.ts
+  - steam-store/details.ts
+  - steam-store/select.ts
+reports:
+  - rows-summary.ts
+platforms:
+  - linux-x86_64
+  - linux-aarch64

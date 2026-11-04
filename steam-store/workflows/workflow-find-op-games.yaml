@@ -1,0 +1,141 @@
+id: a458ed54-b3d7-46dd-8a6d-53b88a870325
+name: find-op-games
+description: >-
+  Example use case built on the steam-store toolkit: every released game Steam
+  rates "Overwhelmingly Positive" (review_score 9) with fewer than maxReviews
+  reviews, excluding sexual content, as a CSV in the steamstats column layout.
+  All criteria live in this file as data (a CEL selector and tag-ID groups).
+tags:
+  example: steamstats
+inputs:
+  properties:
+    maxReviews:
+      type: integer
+      default: 2000
+      description: Exclusive upper bound on review count
+jobs:
+  - name: fetch
+    description: Tag names and the full released-games catalog, in parallel
+    steps:
+      - name: taglist
+        description: Tag ID → name table (cached by version hash)
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/taglist"
+          behaviorName: steamstats-taglist
+          methodName: sync
+          globalArgs:
+            language: english
+          inputs: {}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: scan
+        description: Sweep every released game (~136 pages of 1000)
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/catalog"
+          behaviorName: steamstats-catalog
+          methodName: scan
+          globalArgs:
+            language: english
+            countryCode: US
+          inputs:
+            count: 1000
+            sort: 2
+            typeFilters:
+              include_games: true
+            releasedOnly: true
+            dataRequest:
+              include_reviews: true
+              include_basic_info: true
+              include_tag_count: 20
+              include_all_purchase_options: true
+              include_release: true
+              include_platforms: true
+            delay: 0.5
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+  - name: select
+    description: Apply the criteria, then gate on the result
+    dependsOn:
+      - job: fetch
+        condition:
+          type: succeeded
+    steps:
+      - name: select
+        description: Overwhelmingly Positive, under maxReviews, no sexual content
+        task:
+          type: behavior
+          behaviorType: "@aaddrick/steam-store/select"
+          behaviorName: steamstats-select
+          methodName: select
+          globalArgs:
+            catalog: steamstats-catalog
+            taglist: steamstats-taglist
+          inputs:
+            name: overwhelmingly-positive
+            # Score 9, not the localised label. Tag groups match tag IDs, so the
+            # taglist language only changes display names.
+            selector: >-
+              reviewScore == 9 && reviewCount < ${{ inputs.maxReviews }} && !sexual
+              && !(3 in contentDescriptorids || 4 in contentDescriptorids)
+            tagGroups:
+              # Sexual Content, Hentai. Nudity (6650) is deliberately not filtered.
+              sexual: [12095, 9130]
+              # Software-ish tags: reported as a column for manual review, not filtered.
+              nonGame: [8013, 87, 13906, 84, 872, 1027, 784, 809, 1445, 5407, 1320952]
+            sortBy:
+              - [percentPositive, desc]
+              - [reviewCount, desc]
+            csvBooleans: ["True", "False"]
+            columns:
+              - field: appid
+              - field: name
+              - { field: reviewCount, header: review_count }
+              - { field: percentPositive, header: percent_positive }
+              - field: price
+              - { field: originalPrice, header: original_price }
+              - { field: discountPct, header: discount_pct }
+              - { field: releaseDate, header: release_date }
+              - { field: developers, join: "; " }
+              - { field: publishers, join: "; " }
+              - { field: deckCompatLabel, header: steam_deck }
+              - field: windows
+              - field: mac
+              - field: linux
+              - { field: nonGameTags, header: non_game_tags }
+              - { field: tagNames, header: tags }
+              - { field: shortDescription, header: short_description }
+              - field: url
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: gate
+        description: >-
+          Re-check the output instead of trusting the select step's status: rows
+          exist, the count matches, and every row meets the criteria.
+        task:
+          type: assert
+          expr: >-
+            data.latest("steamstats-select", "overwhelmingly-positive").attributes.count > 0
+            && size(data.latest("steamstats-select", "overwhelmingly-positive").attributes.rows)
+              == data.latest("steamstats-select", "overwhelmingly-positive").attributes.count
+            && data.latest("steamstats-select", "overwhelmingly-positive").attributes.rows.all(r,
+              r.reviewScore == 9 && r.reviewCount < inputs.maxReviews && !r.sexual
+              && !(3 in r.contentDescriptorids || 4 in r.contentDescriptorids))
+          message: >-
+            Selection gate failed: expected a non-empty set of rows that all meet the
+            criteria (score 9, reviewCount < ${{ inputs.maxReviews }}, no sexual content)
+          severity: high
+        dependsOn:
+          - step: select
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    weight: 0
+version: 1
