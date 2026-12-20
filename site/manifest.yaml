@@ -1,0 +1,18 @@
+manifestVersion: 1
+name: "@aaddrick/site"
+version: "2026.12.20.1"
+license: MIT
+description: >-
+  One behavior per website: the single polite way to reach it. Requests to a
+  site run one at a time and are spaced across runs; responses are cached as
+  swamp data (raw bytes, so JSON, HTML and binary files all work); 408/429/5xx
+  are retried honouring Retry-After; a site that keeps saying "slow down"
+  moves to a `cooling` lifecycle state that refuses requests until `reopen`.
+  `turn` paces requests made by other tools (such as yt-dlp) through the same
+  clock.
+repository: https://github.com/aaddrick/swamp-extensions
+additionalFiles:
+  - README.md
+  - LICENSE
+behaviors:
+  - site/site.ts

@@ -1,0 +1,28 @@
+{
+  "fmt": {
+    "lineWidth": 120,
+    "exclude": [
+      "CLAUDE.md"
+    ]
+  },
+  "lint": {
+    "rules": {
+      "tags": [
+        "recommended"
+      ]
+    }
+  },
+  "imports": {
+    "zod": "npm:zod@4",
+    "@std/assert": "jsr:@std/assert@1"
+  },
+  "tasks": {
+    "test": "deno test --allow-read=. --deny-net --deny-env",
+    "check": "deno check extensions/**/*.ts"
+  },
+  "exclude": [
+    ".scratch/",
+    ".swamp/",
+    ".claude/"
+  ]
+}
