@@ -16,7 +16,7 @@ function fail(why: string): never {
 const exists = (p: string) => Deno.stat(p).then(() => true, () => false);
 
 if (!await exists(".swamp.yaml")) fail("run this in the root of a swamp repo");
-if (!await exists(`${from}/extensions/apps/workbook/dist/index.html`)) fail("the page isn't built: see README.md");
+if (!await exists(`${from}/page/dist/index.html`)) fail("the page isn't built: see README.md");
 const name = args.name ?? basename(Deno.cwd()).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) fail(`${name} can't be a name: use lowercase words joined by hyphens`);
 const folder = `extensions/apps/${name}-workbook`;
@@ -52,7 +52,7 @@ methods:
 await Deno.remove(`${folder}/dist`, { recursive: true }).catch(() => {});
 await Deno.mkdir(`${folder}/dist/assets`, { recursive: true });
 await Deno.writeTextFile(`${folder}/app.yaml`, lines);
-const dist = `${from}/extensions/apps/workbook/dist`;
+const dist = `${from}/page/dist`;
 await Deno.copyFile(`${dist}/index.html`, `${folder}/dist/index.html`);
 for await (const f of Deno.readDir(`${dist}/assets`)) await Deno.copyFile(`${dist}/assets/${f.name}`, `${folder}/dist/assets/${f.name}`);
 

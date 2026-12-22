@@ -9,7 +9,7 @@ time or tokens on editing a website.
 |---|---|
 | Behavior type and its tests | `extensions/behaviors/workbook.ts` |
 | Report: tasks and handover as one page of markdown | `extensions/reports/workbook.ts` |
-| The page, a swamp app | `extensions/apps/workbook` |
+| The page, a swamp app. Not in `extensions/apps`, or every repo would also list it without a title of its own | `page` |
 | Skill for agents, with blanks that `install.ts` fills in | `skill/SKILL.md` |
 
 ## In a repo
@@ -33,7 +33,7 @@ may read; by default `docs/**/*.md`, `CLAUDE.md`, `AGENTS.md` and `README.md`.
 ## Changing the page
 
 ```bash
-cd extensions/apps/workbook && bun install
+cd page && bun install
 swamp app build && bunx tsc --noEmit && bun test    # in this order: the build writes the types
 ```
 

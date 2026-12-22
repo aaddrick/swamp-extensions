@@ -1,12 +1,12 @@
 import { assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
 import { page } from "../reports/workbook.ts";
-import type * as Page from "../apps/workbook/src/data.ts";
+import type * as Page from "../../page/src/data.ts";
 import { behavior, type Box, type C, type Task, type View } from "./workbook.ts";
 
 // deno-lint-ignore no-explicit-any
 type Any = any;
 
-/** Compiles only while the page (extensions/apps/workbook) has the same fields as the records. */
+/** Compiles only while the page (page/) has the same fields as the records. */
 type Same<A, B> = [keyof A] extends [keyof B] ? [keyof B] extends [keyof A] ? B extends A ? true : never : never : never;
 const _same: [Same<Page.Task, Task>, Same<Page.Box, Box>, Same<Page.View, View>] = [true, true, true];
 

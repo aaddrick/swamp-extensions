@@ -1,5 +1,5 @@
 // A project's workbook: tasks, a handover, the boxes of a flowchart, and the tabs of
-// the page that shows them (extensions/apps/workbook). Nothing here knows the project:
+// the page that shows them (page/). Nothing here knows the project:
 // even the task sections are records.
 // One record per task (task-<id>), section (section-<id>), box (box-<id>) and tab
 // (view-<id>), one `handover`, and `open`: the open tasks in
