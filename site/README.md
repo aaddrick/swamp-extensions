@@ -8,7 +8,7 @@ One swamp behavior per website, used as the only way to reach that site.
 | Spacing across runs | `throttle` resource; every request waits `minIntervalMs` after the last |
 | Cache, binary-safe | `body` file data (raw bytes) + `response` record; text bodies also inline as `text` |
 | Retries | 408, 429, 5xx and network errors, `retryDelaysMs` backoff or `Retry-After`, whichever is longer; a `Retry-After` over 30 s starts the cool-down instead of holding the lock |
-| Cool-down | after retries run out on 429/503, on a long `Retry-After`, or on the third 403 in a row (a success resets the count), the site enters `cooling`; swamp refuses `fetch`/`turn` until `reopen` (allowed once `cooldownMs` or `Retry-After` has passed, whichever is later, or with `force=true`; under `swamp serve` a trigger tries it every five minutes) |
+| Cool-down | after retries run out on 429/503, on a long `Retry-After`, or on the third 403 in a row (a success resets the count), the site enters `cooling`; swamp refuses `fetch`/`turn` until `reopen` (allowed once `cooldownMs` or `Retry-After` has passed, whichever is later, or with `force=true`; under `swamp serve` a trigger tries it every five minutes). After a 403 cool-down the next 403 cools it again, until a success or a forced `reopen` |
 | Redirects | followed only within `hosts`; each hop waits its turn |
 | Other tools | `turn` waits for the next slot and records a request made outside swamp (e.g. yt-dlp) |
 

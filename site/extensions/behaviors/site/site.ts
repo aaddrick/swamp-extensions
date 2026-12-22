@@ -17,7 +17,9 @@
  *   and `turn` until `reopen` succeeds, after `cooldownMs` or Retry-After,
  *   whichever is later. Under swamp serve a trigger tries `reopen` every five
  *   minutes: a lifecycle timer has a fixed delay and fires only once, so it
- *   can't follow a deadline that varies.
+ *   can't follow a deadline that varies. If 403s led up to the cool-down, a
+ *   scheduled reopen is on trial: until a success, the first 403 cools again,
+ *   so a long ban isn't passed on to callers as failed files.
  * - Redirects: each hop is checked against `hosts` and paced like any request.
  * - Cancelling the run stops its waits and requests.
  * - `turn` paces a request made by another tool (e.g. yt-dlp) through the
@@ -56,7 +58,7 @@ export const ThrottleSchema = z.object({
   lastUrl: z.string().nullable(),
   cooldownUntil: z.string().nullable(),
   reason: z.string().nullable(),
-  forbiddenInARow: z.number().int().default(0).describe("403s since the last success or reopen"),
+  forbiddenInARow: z.number().int().default(0).describe("403s since the last success (a forced reopen clears it)"),
 });
 export type Throttle = z.infer<typeof ThrottleSchema>;
 
@@ -367,7 +369,8 @@ export const behavior = {
           ...t,
           cooldownUntil: null,
           reason: null,
-          forbiddenInARow: 0,
+          // Time passing doesn't show a ban is over, only a success does: leave the count one short.
+          forbiddenInARow: args.force ? 0 : Math.min(t.forbiddenInARow, MAX_FORBIDDEN - 1),
         });
         return { dataHandles: [handle] };
       },

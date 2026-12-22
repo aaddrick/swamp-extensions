@@ -201,6 +201,27 @@ Deno.test("the third 403 in a row starts a cool-down and is an error callers rec
   assertEquals(f.count(), 3);
 });
 
+Deno.test("a ban that outlasts the cool-down is a block from the first 403 after each reopen, until a success", async () => {
+  const ctx = fakeCtx({ cooldownMs: 0 });
+  ctx.runModel = async (o) => {
+    ctx.calls.push(o);
+    await behavior.methods.cool.execute(o.arguments as { reason: string }, ctx);
+    return { ok: true, resources: [] };
+  };
+  const f = deps([403, 403, 403, 403, 403, 200, 403, 403].map((s) => status(s)));
+  await get(ctx, f, "a");
+  await get(ctx, f, "b");
+  await assertRejects(() => get(ctx, f, "c"), SiteBlockedError);
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await behavior.methods.reopen.execute({ force: false }, ctx);
+    const err = await assertRejects(() => get(ctx, f, "a"), SiteBlockedError);
+    assert(isSiteBlock(err.message), err.message);
+  }
+  await behavior.methods.reopen.execute({ force: false }, ctx);
+  for (const path of ["a", "b", "c"]) await get(ctx, f, path); // over: one forbidden file is only that again
+  assertEquals([ctx.calls.length, ctx.res.throttle.forbiddenInARow], [3, 2]);
+});
+
 Deno.test("a success between 403s starts the count again; a 404 does not", async () => {
   const ctx = fakeCtx({});
   const f = deps([403, 403, 200, 403, 404, 403].map((s) => status(s)));
@@ -236,7 +257,7 @@ Deno.test("a long Retry-After is not slept through: the site cools down at once,
   }
 });
 
-Deno.test("cool lasts cooldownMs or the site's Retry-After, whichever is longer; reopen clears the 403 count", async () => {
+Deno.test("cool lasts cooldownMs or the site's Retry-After, whichever is longer; a forced reopen clears the 403 count", async () => {
   for (const [minMs, wantMs] of [[0, 3600_000], [7200_000, 7200_000]]) {
     const ctx = fakeCtx({ cooldownMs: 3600_000 });
     ctx.res.throttle = { forbiddenInARow: 3 };
