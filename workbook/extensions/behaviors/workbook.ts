@@ -183,6 +183,21 @@ const Install = z.object({
     "the address of the repo's swamp serve, if it has one; empty to forget it",
   ),
 });
+const BackupSchema = z.object({
+  file: z.string().describe("the newest backup"),
+  records: z.number().int(),
+  written: z.boolean().describe("false if nothing changed since that backup, so no new file was needed"),
+  removed: z.array(z.string()).describe("older backups deleted because there were more than `keep`"),
+  checkedAt: z.string(),
+});
+const Backup = z.object({
+  folder: z.string().min(1).describe(
+    "where the files go, one folder per workbook: a full path, one from your home folder (~/backups/shop), or one from the repo's root",
+  ),
+  keep: z.number().int().min(1).default(30).describe(
+    "how many files to keep; a file is written only if something changed",
+  ),
+});
 const PAGE = ["index.html", "assets/page.js", "assets/page.css"];
 const [BEGIN, END] = ["<!-- BEGIN workbook", "<!-- END workbook -->"];
 const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -205,6 +220,33 @@ methods:
     type: "@aaddrick/workbook"
     methods: [add, edit, move, done, reopen, handover, box, view]
 `;
+
+/** The records in one text that `restore` takes; the same records always give the same text. */
+async function everything(ctx: C): Promise<{ text: string; records: number }> {
+  const byId = <T extends { id: string | number }>(l: T[]) => l.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const was = await ctx.readResource("handover");
+  const w: z.infer<typeof Everything> = {
+    sections: byId(await all(ctx, "section", SectionSchema)),
+    tasks: byId(await read(ctx)),
+    boxes: byId(await all(ctx, "box", BoxSchema)),
+    views: byId(await all(ctx, "view", ViewSchema)),
+    handover: was ? HandoverSchema.parse(was) : null,
+  };
+  const records = w.sections.length + w.tasks.length + w.boxes.length + w.views.length + (w.handover ? 1 : 0);
+  return { text: JSON.stringify(w, null, 1) + "\n", records };
+}
+
+/** A full path for `~/…`, a path from the repo's root, or a full one. */
+export function folderPath(folder: string, repoDir: string, home: () => string | undefined): string {
+  const f = folder.replace(/(?<=.)[\\/]+$/, "");
+  if (/^~([\\/]|$)/.test(f)) {
+    const at = home();
+    if (!at) throw new Error("your home folder isn't known here: give a full path");
+    return at + f.slice(1);
+  }
+  if (f.startsWith("~")) throw new Error(`${f}: only ~/ is understood, not another person's home`);
+  return /^([\\/]|[A-Za-z]:[\\/])/.test(f) ? f : `${repoDir}/${f}`;
+}
 
 /** What a session has to know before it loads the skill. */
 const guide = (w: z.infer<typeof InstalledSchema>, behavior: string) =>
@@ -469,10 +511,14 @@ async function setBoxes(ctx: C, wanted: z.infer<typeof OneBox>[]) {
 /** The workbook behavior: every method and what it stores. */
 export const behavior = {
   type: "@aaddrick/workbook",
-  version: "2026.12.22.2",
+  version: "2026.12.22.3",
   upgrades: [{
     toVersion: "2026.12.22.2",
     description: "Adds install",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }, {
+    toVersion: "2026.12.22.3",
+    description: "Adds backup",
     upgradeAttributes: (old: Record<string, unknown>) => old,
   }],
   globalArguments: z.object({}),
@@ -511,6 +557,12 @@ export const behavior = {
     installed: {
       description: "How this repo's page and CLAUDE.md block were written",
       schema: InstalledSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    backup: {
+      description: "The last backup: where it is and what it did",
+      schema: BackupSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -640,6 +692,45 @@ export const behavior = {
       description: "Fill an empty workbook with whole records, from a backup or another workbook",
       arguments: Everything,
       execute: (args: z.infer<typeof Everything>, ctx: C) => fill(ctx, Everything.parse(args)),
+    },
+    backup: {
+      description:
+        "Write every record to a file that `restore` takes, if anything changed since the last one, and keep the newest few",
+      arguments: Backup,
+      execute: async (args: z.infer<typeof Backup>, ctx: C) => {
+        const { text, records } = await everything(ctx);
+        // An empty workbook is more likely lost than meant: it must not push real backups out.
+        if (!records) throw new Error("this workbook has no records, so there is nothing to back up");
+        const folder = folderPath(args.folder, ctx.repoDir, () => Deno.env.get("HOME") ?? Deno.env.get("USERPROFILE"));
+        await Deno.mkdir(folder, { recursive: true });
+        // Only files with exactly this name are ever read or deleted.
+        const start = `${ctx.definition.name}-`, stamp = /^\d{8}T\d{9}Z\.json$/;
+        const names = async () => {
+          const found: string[] = [];
+          for await (const f of Deno.readDir(folder)) {
+            if (f.isFile && f.name.startsWith(start) && stamp.test(f.name.slice(start.length))) found.push(f.name);
+          }
+          return found.sort();
+        };
+        const newest = (await names()).at(-1), checkedAt = new Date().toISOString();
+        const written = !newest || await Deno.readTextFile(`${folder}/${newest}`) !== text;
+        const file = written ? `${start}${checkedAt.replace(/[-:.]/g, "")}.json` : newest;
+        if (written) {
+          // Under another name until it is whole, so that a half-written file never counts as a backup.
+          const part = `${folder}/${file}.part`;
+          await Deno.writeTextFile(part, text, { mode: 0o600 });
+          if (await Deno.readTextFile(part) !== text) throw new Error(`${part} doesn't read back as it was written`);
+          await Deno.rename(part, `${folder}/${file}`);
+        }
+        const removed = (await names()).slice(0, -args.keep);
+        for (const f of removed) await Deno.remove(`${folder}/${f}`);
+        ctx.logger.info(written ? "Backed up {records} records to {file}" : "Nothing changed since {file}", {
+          records,
+          file: `${folder}/${file}`,
+        });
+        const w = { file: `${folder}/${file}`, records, written, removed, checkedAt };
+        return { dataHandles: [await ctx.writeResource("backup", "backup", w)] };
+      },
     },
     section: {
       description: "Add a section to the task list, or change only what is given of one that is there",

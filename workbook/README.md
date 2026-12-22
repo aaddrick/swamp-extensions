@@ -63,19 +63,41 @@ whenever someone edits a text or a title. The commands are in the skill, also fo
 
 ## Back up and restore
 
-This writes all records to one file. It needs `jq`, and bash or zsh (on Windows, Git Bash or WSL). Run it on the
-machine that has the data and without `--server`, which gives 1,000 records at most:
-
 ```bash
-swamp data query 'modelName == "workbook" && specName in ["section","task","box","view","handover"]' --limit 10000 --json |
-  jq '[.results[]] as $r | def of(s): [$r[] | select(.specName == s).content];
-      {sections: of("section"), tasks: of("task"), boxes: of("box"), views: of("view"), handover: of("handover")[0]}' > workbook.json
+swamp behavior run workbook backup --input folder=~/backups/acme-shop
+```
+
+It writes every record to one JSON file in that folder, on the machine that runs swamp for the repo, and only
+if something changed since the last one. It keeps the newest 30 (`--input keep:json=60` for more) and deletes
+only files it wrote itself. Give each workbook a folder of its own. An empty workbook is refused, so that lost
+data never pushes good backups out.
+
+- A folder on the same disk helps against `git clean` and mistakes, not against a dead disk. For encrypted copies
+  elsewhere, point a backup tool at that folder; `@magistr/restic` in the swamp registry does it from a workflow
+  (not tried here).
+- A task taken out with `removeTask` is still in older backups: delete those too if it held a secret.
+
+To do it every day, give the repo's `swamp serve` a workflow (`swamp workflow create workbook-backup`):
+
+```yaml
+trigger:
+  schedule: "30 3 * * *"
+jobs:
+  - name: backup
+    steps:
+      - name: backup
+        task:
+          type: behavior
+          behavior: workbook
+          methodName: backup
+          inputs:
+            folder: ~/backups/acme-shop
 ```
 
 `restore` puts them back, only into an empty workbook (one just created, without `setup`):
 
 ```bash
-swamp behavior run workbook restore --stdin --literal-inputs < workbook.json
+swamp behavior run workbook restore --stdin --literal-inputs < ~/backups/acme-shop/workbook-<date>.json
 ```
 
 ## Change it

@@ -1,7 +1,7 @@
 import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "jsr:@std/assert@1";
 import { page } from "../reports/workbook.ts";
 import type * as Page from "../../page/src/data.ts";
-import { behavior, withGuide, type Box, type C, type Task, type View } from "./workbook.ts";
+import { behavior, folderPath, withGuide, type Box, type C, type Task, type View } from "./workbook.ts";
 
 // deno-lint-ignore no-explicit-any
 type Any = any;
@@ -314,4 +314,50 @@ Deno.test("setup names folders it can't make an address of", async () => {
   const { own, run } = context();
   await run("setup", { folders: ["docs/\u0434\u043e\u043a\u0438"] });
   assertEquals(own.view["view-documents-1"].folder, "docs/\u0434\u043e\u043a\u0438");
+});
+
+Deno.test("a backup's folder: full, from home, or from the repo", () => {
+  const at = (f: string) => folderPath(f, "/repo", () => "/home/me");
+  assertEquals(["/x/y/", "~/b", "~", "b/c", "C:\\b", "/"].map(at), ["/x/y", "/home/me/b", "/home/me", "/repo/b/c", "C:\\b", "/"]);
+  assertThrows(() => at("~you/b"), Error, "another person's home");
+  assertThrows(() => folderPath("~/b", "/repo", () => undefined), Error, "isn't known");
+});
+
+Deno.test({
+  name: "backup writes what restore takes, only when something changed, and deletes only its own old files",
+  ignore: (await Deno.permissions.query({ name: "write" })).state !== "granted",
+  fn: async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      const files = () => [...Deno.readDirSync(dir)].map((f) => f.name).sort();
+      await assertRejects(() => context().run("backup", { folder: dir }), Error, "nothing to back up");
+      assertEquals(files(), []);
+      const p = await plan(), others = ["mine.json", "workbook-notes.json", "other-20261222T100000000Z.json", "workbook-20261222.json"];
+      for (const f of others) await Deno.writeTextFile(`${dir}/${f}`, "keep me");
+      await p.run("handover", { text: "now" });
+      await p.run("box", { id: "a", title: "A" });
+      await p.run("view", { id: "t", title: "T", layout: "list" });
+      await p.run("backup", { folder: dir, keep: 2 });
+      const first = p.own.backup.backup;
+      assertEquals([first.written, first.records], [true, 10]);
+      await p.run("backup", { folder: dir, keep: 2 });
+      assertEquals([p.own.backup.backup.written, p.own.backup.backup.file], [false, first.file]);
+
+      const q = context();
+      await q.run("restore", JSON.parse(await Deno.readTextFile(first.file)));
+      for (const spec of ["section", "task", "box", "view", "handover", "open"]) assertEquals(q.own[spec], p.own[spec], spec);
+
+      for (const title of ["one", "two"]) {
+        await new Promise((r) => setTimeout(r, 2));
+        await p.run("add", { title });
+        await p.run("backup", { folder: dir, keep: 2 });
+      }
+      assertEquals(p.own.backup.backup.removed, [first.file.slice(dir.length + 1)]);
+      const left = files();
+      assertEquals(others.every((f) => left.includes(f)), true);
+      assertEquals(left.length, others.length + 2);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
 });

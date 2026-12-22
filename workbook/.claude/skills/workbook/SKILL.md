@@ -49,6 +49,9 @@ been there. An earlier text of a task, box, tab or the handover, oldest first:
 swamp data query 'modelName == "workbook" && name == "task-45" && version >= 0' --select '{"version": version, "text": attributes.body}' --json
 ```
 
+`wb backup --input folder=~/backups/<project>` writes all records to a file there, if anything changed;
+`restore` takes such a file, into an empty workbook only. Ask where backups go before the first one.
+
 ### Sections of the task list
 
 ```bash

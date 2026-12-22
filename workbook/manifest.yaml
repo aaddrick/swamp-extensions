@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@aaddrick/workbook"
-version: "2026.12.22.1"
+version: "2026.12.22.2"
 license: MIT
 # The page needs app platform 1.14. This is the oldest release it was tried with.
 minSwampVersion: "20261220.153913.0"
