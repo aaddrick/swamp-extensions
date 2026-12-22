@@ -31,7 +31,11 @@ const weights = [
   { model: "small", revision: "c".repeat(40), bytes: 1, main: true },
 ];
 
-async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<string, string> = {}) {
+async function setup(
+  globalArgs: Record<string, unknown> = {},
+  fail: Record<string, string> = {},
+  answers: { missing?: boolean } = {},
+) {
   const root = await Deno.makeTempDir(),
     asked: [string, Record<string, unknown>][] = [],
     uv: string[][] = [],
@@ -56,8 +60,10 @@ async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<stri
       asked.push([what, JSON.parse(given)]);
       if (fail[what]) return no(fail[what]);
       await Deno.stat(command); // the environment is there
-      const answer =
-        { transcribe: said, weights, delete: [], fetch: { revision: REV, packages: ["muscriptor==0.4.0"] } }[what];
+      const missing = answers.missing && what === "transcribe" && !asked.some(([w]) => w === "fetch");
+      const answer = missing
+        ? { missing: true }
+        : { transcribe: said, weights, delete: [], fetch: { revision: REV, packages: ["muscriptor==0.4.0"] } }[what];
       await Deno.writeTextFile(out, JSON.stringify(answer));
     }
     return { success: true, stdout: "", stderr: "", timedOut: false };
@@ -339,12 +345,115 @@ Deno.test("(real processes) the Python script, with stand-ins for its packages",
       ...{ prelude_forcing: true, use_sampling: false, temperature: 1 },
     });
     assertStringIncludes((await ask({ audio: "endless" })).stderr, "1 notes never ended");
-    assertStringIncludes((await ask({ model: "large" })).stderr, "run install first");
+    await ask({ model: "large" });
+    assertEquals(JSON.parse(await Deno.readTextFile(`${dir}/out.json`)), { missing: true });
     const sampled = JSON.parse((await ask({ temperature: 0.5, batchSize: 4 })).stdout);
     assertEquals([sampled.prelude_forcing, sampled.use_sampling, sampled.temperature], [false, true, 0.5]);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+Deno.test("(real processes) the Python script says what is wrong with a model and revision", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/huggingface_hub`);
+    await Deno.mkdir(`${dir}/snap/${OLD}`, { recursive: true });
+    await Deno.mkdir(`${dir}/snap/${REV}`);
+    await Deno.writeTextFile(`${dir}/snap/${REV}/model.safetensors`, "");
+    await Deno.writeTextFile(
+      `${dir}/huggingface_hub/errors.py`,
+      `class HfHubHTTPError(Exception):
+    def __init__(self, code):
+        self.response = type("R", (), {"status_code": code})
+class RepositoryNotFoundError(HfHubHTTPError): pass
+class GatedRepoError(RepositoryNotFoundError): pass
+class RevisionNotFoundError(HfHubHTTPError): pass
+class LocalEntryNotFoundError(FileNotFoundError): pass
+class CacheNotFound(Exception): pass
+`,
+    );
+    await Deno.writeTextFile(
+      `${dir}/huggingface_hub/__init__.py`,
+      `import os, types
+from .errors import *
+def snapshot_download(repo, revision=None, allow_patterns=None):
+    assert "HF_HUB_OFFLINE" not in os.environ
+    if "large" in repo: raise GatedRepoError(403)
+    if revision == "offline": raise LocalEntryNotFoundError()
+    if revision == "broken": raise HfHubHTTPError(500)
+    if revision in ("nobody", "of-small"): raise RevisionNotFoundError(404)
+    return ${JSON.stringify(dir)} + "/snap/" + (revision or "${REV}")
+def scan_cache_dir():
+    v = types.SimpleNamespace(commit_hash="of-small", size_on_disk=1, refs=["main"])
+    return types.SimpleNamespace(repos=[types.SimpleNamespace(repo_id="MuScriptor/muscriptor-small", revisions=[v])])
+`,
+    );
+    const fetch = (size: string, revision: string | null) =>
+      runTool("python3", ["-I", "-", "fetch", JSON.stringify({ size, revision }), `${dir}/out.json`], {
+        signal: new AbortController().signal,
+        timeoutMs: 20_000,
+        input: `import sys\nsys.path.insert(0, ${JSON.stringify(dir)})\n${SCRIPT}`,
+      });
+    for (
+      const [size, revision, why] of [
+        ["medium", "of-small", "not one of the medium weights: it belongs to small. Each size"],
+        ["medium", "nobody", "not one of the medium weights. Each size"],
+        ["medium", OLD, "has no model.safetensors in it"],
+        ["medium", "offline", "Hugging Face can't be reached"],
+        ["large", null, "accept: do that at https://huggingface.co/MuScriptor/muscriptor-large"],
+        ["medium", "broken", "HfHubHTTPError"],
+      ] as const
+    ) {
+      const r = await fetch(size, revision);
+      assert(!r.success);
+      assertStringIncludes(r.stderr, why);
+    }
+    assert((await fetch("medium", null)).success);
+    assertEquals(JSON.parse(await Deno.readTextFile(`${dir}/out.json`)).revision, REV);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("missing weights are downloaded once, and then it listens", async () => {
+  await using t = await setup({ weightsRevision: OLD }, {}, { missing: true });
+  assertEquals((await t.transcribe()).length, 3);
+  assertEquals(t.asked.map(([w]) => w), ["transcribe", "fetch", "transcribe"]);
+  assertEquals(t.asked[1][1], { size: "medium", revision: OLD });
+});
+
+Deno.test("a bad model and revision stop with the script's reason, and store nothing", async () => {
+  await using t = await setup({ weightsRevision: OLD }, { fetch: "it belongs to small" }, { missing: true });
+  await assertRejects(() => t.transcribe(), Error, "it belongs to small");
+  assertEquals([t.files.size, t.records.size], [0, 0]);
+});
+
+Deno.test("another model for one run leaves the behavior's revision out, unless one is given", async () => {
+  await using t = await setup({ weightsRevision: OLD });
+  const asked = async (more: Record<string, unknown>) => {
+    await t.transcribe({ again: true, ...more });
+    return t.asked.at(-1)![1].revision;
+  };
+  assertEquals(await asked({}), OLD);
+  assertEquals(await asked({ model: "medium" }), OLD);
+  assertEquals(await asked({ model: "large" }), null);
+  assertEquals(await asked({ model: "large", weightsRevision: REV }), REV);
+});
+
+Deno.test("autoInstall off: nothing is downloaded, and it says to run install", async () => {
+  await using t = await setup({ autoInstall: false }, {}, { missing: true });
+  await assertRejects(
+    () => t.transcribe(),
+    Error,
+    "environment of MuScriptor 0.4.0 isn't there and autoInstall is off",
+  );
+  assertEquals(t.uv, []);
+  const python = `${t.root}/env/${folderName({ version: "0.4.0", packagesBefore: "2026-12-20T05:51:14Z" })}/bin`;
+  await Deno.mkdir(python, { recursive: true });
+  await Deno.writeTextFile(`${python}/python`, "");
+  await assertRejects(() => t.transcribe(), Error, "the medium weights aren't on this machine and autoInstall is off");
+  assertEquals(t.asked.map(([w]) => w), ["transcribe"]);
 });
 
 Deno.test("many set-ups of one version at once: the first environment stays, whoever finishes later", async () => {

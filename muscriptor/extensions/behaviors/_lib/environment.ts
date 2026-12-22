@@ -9,7 +9,8 @@ import type { RunTool } from "./process.ts";
 
 /** Which packages: MuScriptor's version, and the date its own dependencies are picked by. */
 export type Wanted = { version: string; packagesBefore: string };
-export type Uv = { uv: string; setupMinutes: number; signal: AbortSignal; run: RunTool };
+/** `refuse`: what to say instead of making an environment that is missing. */
+export type Uv = { uv: string; setupMinutes: number; signal: AbortSignal; run: RunTool; refuse?: string };
 
 const PYTHON = "3.12";
 const FOLDER = /^muscriptor-[0-9][0-9A-Za-z.]*_[0-9]+Z(\.[0-9a-f-]+\.part)?$/;
@@ -42,7 +43,10 @@ export async function withEnvironment<T>(
   const folder = `${root}/${folderName(wanted)}`;
   using lock = await lockFile(root, folderName(wanted));
   await lock.lock(false);
-  if (!await exists(pythonOf(folder))) await make(folder, wanted, opt, beforeMaking);
+  if (!await exists(pythonOf(folder))) {
+    if (opt.refuse) throw new Error(opt.refuse);
+    await make(folder, wanted, opt, beforeMaking);
+  }
   return await work(folder);
 }
 

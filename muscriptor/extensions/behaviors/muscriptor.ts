@@ -6,7 +6,7 @@
  *   which audio, with which version, weights and settings). The same audio with the same settings isn't heard again;
  *   another `minNoteMs` only makes the MIDI again.
  * - `install` makes the Python environment and downloads the weights. `transcribe` makes a missing environment too,
- *   so a new `version` needs nothing else; it never downloads weights, and the model runs offline.
+ *   and downloads missing weights, unless `autoInstall` is off; the model itself runs offline.
  * - `prune` deletes environments, and if asked weights, that the settings don't use. `keepPrevious` has
  *   `transcribe` do that for environments and for other revisions of the same weights.
  * - `forget` deletes transcriptions.
@@ -28,8 +28,8 @@ export const GlobalArgs = z.object({
     "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
   ).default("2026-12-20T05:51:14Z"),
   model: z.enum(["small", "medium", "large"]).describe("Which weights").default("medium"),
-  weightsRevision: z.string().regex(/^[0-9a-f]{40}$/).nullable().describe(
-    "Commit of the weights on Hugging Face; null is the one downloaded last",
+  weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
+    "Commit of the weights on Hugging Face, for this model only; null is the one downloaded last",
   ).default(null),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).default("auto"),
   instruments: z.array(z.string().min(1)).describe(
@@ -44,6 +44,9 @@ export const GlobalArgs = z.object({
     "Pieces of 5 s heard at once; over 1 is faster but breaks notes where pieces meet",
   ).default(1),
   minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI").default(60),
+  autoInstall: z.boolean().describe(
+    "Download what is missing, the environment or the weights, when a transcription needs it. Never fetches newer weights: install does",
+  ).default(true),
   keepPrevious: z.enum(["on", "safe", "off"]).describe(
     "What happens to another version's environment, and to other revisions of the same weights. on: they stay. safe: deleted after a successful transcription. off: the environments are deleted before the new one is made, the weights as with safe",
   ).default("on"),
@@ -70,6 +73,7 @@ const settings = {
   temperature: shape.temperature.unwrap(),
   batchSize: shape.batchSize.unwrap(),
   minNoteMs: shape.minNoteMs.unwrap(),
+  autoInstall: shape.autoInstall.unwrap(),
   keepPrevious: shape.keepPrevious.unwrap(),
 };
 /** The settings as `ctx.globalArgs` has them. */
@@ -91,8 +95,8 @@ export const TranscribeArgs = z.object({
     "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
   ).optional(),
   model: z.enum(["small", "medium", "large"]).describe("Which weights").optional(),
-  weightsRevision: z.string().regex(/^[0-9a-f]{40}$/).nullable().describe(
-    "Commit of the weights on Hugging Face; null is the one downloaded last",
+  weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
+    "Commit of the weights on Hugging Face, for this model only; null is the one downloaded last",
   ).optional(),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).optional(),
   instruments: z.array(z.string().min(1)).describe(
@@ -107,6 +111,9 @@ export const TranscribeArgs = z.object({
     "Pieces of 5 s heard at once; over 1 is faster but breaks notes where pieces meet",
   ).optional(),
   minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI").optional(),
+  autoInstall: z.boolean().describe(
+    "Download what is missing, the environment or the weights, when a transcription needs it. Never fetches newer weights: install does",
+  ).optional(),
   keepPrevious: z.enum(["on", "safe", "off"]).describe(
     "What happens to another version's environment, and to other revisions of the same weights. on: they stay. safe: deleted after a successful transcription. off: the environments are deleted before the new one is made, the weights as with safe",
   ).optional(),
@@ -125,6 +132,8 @@ const UsedSchema = z.object({
   temperature: settings.temperature,
   batchSize: settings.batchSize,
 });
+/** What the script says: what it heard, or that the weights aren't there. */
+const AnswerSchema = z.union([z.object({ missing: z.literal(true) }), HeardSchema]);
 const NotesSchema = HeardSchema.extend({ audioSha256: z.string(), used: UsedSchema });
 
 /** The record of one transcription, `transcription-<name>`. */
@@ -217,15 +226,21 @@ export function methods(run: RunTool = runTool) {
     ctx: Ctx,
     wanted: Wanted,
     work: (folder: string) => Promise<T>,
-    beforeMaking = () => Promise.resolve(),
+    more: { refuse?: string; beforeMaking?: () => Promise<void> } = {},
   ) => {
     const { uv, setupMinutes } = ctx.globalArgs;
-    return withEnvironment(rootOf(ctx), wanted, { uv, setupMinutes, signal: ctx.signal, run }, () => {
-      ctx.logger.info("making the environment of MuScriptor {version}: several GB, only the first time", {
-        version: wanted.version,
-      });
-      return beforeMaking();
-    }, work);
+    return withEnvironment(
+      rootOf(ctx),
+      wanted,
+      { uv, setupMinutes, signal: ctx.signal, run, refuse: more.refuse },
+      () => {
+        ctx.logger.info("making the environment of MuScriptor {version}: several GB, only the first time", {
+          version: wanted.version,
+        });
+        return more.beforeMaking?.() ?? Promise.resolve();
+      },
+      work,
+    );
   };
 
   /** Have the script do one thing, in `folder`'s Python. */
@@ -277,8 +292,7 @@ export function methods(run: RunTool = runTool) {
   }
 
   /** For a deletion: it is no reason to make an environment. */
-  const missing = () =>
-    Promise.reject(new Error("deleting weights needs the environment, which isn't there: run install first"));
+  const refuse = "deleting weights needs the environment, which isn't there: run install first";
 
   /** Record what was deleted, if anything was. */
   async function pruned(
@@ -356,6 +370,8 @@ export function methods(run: RunTool = runTool) {
           Object.keys(settings).map((k) => [k, args[k as keyof TranscribeArgs]]).filter(([, v]) => v !== undefined),
         );
         const g: GlobalArgs = { ...ctx.globalArgs, ...given };
+        // The behavior's revision is of its own model: another model for one run doesn't have it.
+        if (g.model !== ctx.globalArgs.model && args.weightsRevision === undefined) g.weightsRevision = null;
         const { version, packagesBefore, model, device, instruments, beamSize, cfgCoef, temperature, batchSize } = g;
         const { audio, bytes: sound } = await read(ctx, args);
         const audioSha256 = await sha256(sound), handles: Handle[] = [];
@@ -407,9 +423,24 @@ export function methods(run: RunTool = runTool) {
               temperature,
               batchSize,
             };
-            heard = HeardSchema.parse(
-              await inEnvironment(ctx, g, (folder) => ask(ctx, folder, "transcribe", given, g.limitMinutes), makeRoom),
-            );
+            const off = "autoInstall is off: turn it on, or run install with these settings on the behavior";
+            const refuse = g.autoInstall
+              ? undefined
+              : `the environment of MuScriptor ${version} isn't there and ${off}`;
+            heard = await inEnvironment(ctx, g, async (folder) => {
+              const listen = async () =>
+                AnswerSchema.parse(await ask(ctx, folder, "transcribe", given, g.limitMinutes));
+              let answer = await listen();
+              if ("missing" in answer) {
+                const which = `the ${model} weights${g.weightsRevision ? ` at revision ${g.weightsRevision}` : ""}`;
+                if (!g.autoInstall) throw new Error(`${which} aren't on this machine and ${off}`);
+                ctx.logger.info("downloading {which}: over 1 GB, only the first time", { which });
+                await ask(ctx, folder, "fetch", { size: model, revision: g.weightsRevision }, g.setupMinutes);
+                answer = await listen();
+              }
+              if ("missing" in answer) throw new Error("the weights were downloaded but can't be found");
+              return answer;
+            }, { refuse, beforeMaking: makeRoom });
           } finally {
             await Deno.remove(dir, { recursive: true });
           }
@@ -479,7 +510,9 @@ export function methods(run: RunTool = runTool) {
           const unused = (all: Weights[]) =>
             all.filter((w) => w.model === model && w.revision !== notes!.used.weightsRevision);
           try {
-            const weights = await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, false, unused), missing);
+            const weights = await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, false, unused), {
+              refuse,
+            });
             const gone = await clear(ctx, g, { dryRun: false, unfinished: false });
             handles.push(...await pruned(ctx, g, false, { ...gone, weights }));
           } catch (e) {
@@ -516,7 +549,7 @@ export function methods(run: RunTool = runTool) {
           return all.filter((w) => w !== kept);
         };
         const weights = args.weights
-          ? await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, args.dryRun, unused), missing)
+          ? await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, args.dryRun, unused), { refuse })
           : [];
         const gone = await clear(ctx, g, { dryRun: args.dryRun, unfinished: true });
         return { dataHandles: await pruned(ctx, g, args.dryRun, { ...gone, weights }) };
@@ -546,11 +579,16 @@ const METHODS = methods();
 /** The behavior type swamp loads. */
 export const behavior = {
   type: "@aaddrick/muscriptor",
-  version: "2026.12.22.2",
+  version: "2026.12.22.3",
   upgrades: [
     {
       toVersion: "2026.12.22.2",
       description: "The registry lists all arguments of transcribe; nothing else changed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.22.3",
+      description: "Adds autoInstall (default true): transcribe downloads missing weights",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

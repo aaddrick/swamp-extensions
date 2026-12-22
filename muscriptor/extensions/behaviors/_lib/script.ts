@@ -9,6 +9,7 @@ import json, os, sys, threading, time, warnings
 
 what, given, out = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"  # they would end up in error messages
 if what != "fetch":
     os.environ["HF_HUB_OFFLINE"] = "1"  # before the library is loaded: only fetch goes online
 
@@ -31,14 +32,26 @@ def repo(size):
 
 def fetch(size, revision):
     from huggingface_hub import snapshot_download
-    from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
+    from huggingface_hub.errors import (
+        GatedRepoError, HfHubHTTPError, LocalEntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError)
+    page = "https://huggingface.co/" + repo(size)
     try:
         path = snapshot_download(repo(size), revision=revision, allow_patterns=FILES)
+    except RevisionNotFoundError:
+        whose = [w["model"] for w in weights() if w["revision"] == revision]
+        sys.exit("weightsRevision %s is not one of the %s weights%s. Each size has revisions of its own, listed at "
+                 "%s/commits/main: give one of those, or null for the newest"
+                 % (revision, size, ": it belongs to " + whose[0] if whose else "", page))
+    except LocalEntryNotFoundError:
+        sys.exit("the %s weights aren't on this machine and Hugging Face can't be reached" % size)
     except (GatedRepoError, RepositoryNotFoundError, HfHubHTTPError) as e:
         if getattr(e.response, "status_code", None) not in (401, 403, 404):
             raise
-        sys.exit("Hugging Face refused %s. Accept its licence at https://huggingface.co/%s, sign in on this "
-                 "machine with 'uvx hf auth login', then run install again" % (repo(size), repo(size)))
+        sys.exit("Hugging Face refused the %s weights. Each size has a licence of its own to accept: do that at %s, "
+                 "sign in on this machine with 'uvx hf auth login', then try again" % (size, page))
+    if not os.path.exists(os.path.join(path, FILES[0])):
+        sys.exit("revision %s of the %s weights has no %s in it. Take a later one from %s/commits/main, or null for "
+                 "the newest" % (os.path.basename(path), size, FILES[0], page))
     from importlib.metadata import distributions
     return {"revision": os.path.basename(path), "packages": sorted("%s==%s" % (d.name, d.version) for d in distributions())}
 
@@ -67,8 +80,7 @@ def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, t
     try:
         path = hf_hub_download(repo(model), FILES[0], revision=revision)
     except LocalEntryNotFoundError:
-        sys.exit("the weights of MuScriptor %s%s aren't on this machine: run install first"
-                 % (model, " at revision " + revision if revision else ""))
+        return {"missing": True}
     import torch
     from muscriptor import NoteEndEvent, NoteStartEvent, TranscriptionModel
     # MuScriptor only warns when it gives up on a piece of the audio.

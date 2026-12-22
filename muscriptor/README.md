@@ -13,7 +13,7 @@ Accept the licence at [MuScriptor/muscriptor-medium](https://huggingface.co/MuSc
 ```bash
 uvx hf auth login
 swamp behavior create @aaddrick/muscriptor muscriptor
-swamp behavior run muscriptor install       # the Python environment (about 6 GB) and the weights (1.2 GB)
+swamp behavior run muscriptor install       # optional: the environment (about 6 GB) and the weights (1.2 GB) ahead of time
 swamp behavior run muscriptor transcribe --input name=my-song --input path=/music/my-song.wav
 ```
 
@@ -36,21 +36,22 @@ MIDI again without the model. MuScriptor's own correction of a lag of up to 25 m
 On the behavior, as global arguments. All but the last four can also be given to `transcribe`, for that run only:
 `--input model=large`, `--input 'instruments:json=["voice"]'`.
 
-| Setting                                           | Default                     |                                                                     |
-| ------------------------------------------------- | --------------------------- | ------------------------------------------------------------------- |
-| `version`                                         | `0.4.0`                     | MuScriptor's, exact                                                 |
-| `packagesBefore`                                  | `2026-12-20T05:51:14Z`      | Its dependencies are the newest from before then                    |
-| `model`                                           | `medium`                    | `small`, `medium`, `large`                                          |
-| `weightsRevision`                                 | `null`                      | A commit on Hugging Face; `null` is the one downloaded last         |
-| `device`                                          | `auto`                      | `cuda`, `mps`, `cpu`                                                |
-| `instruments`                                     | all                         | Only these can be heard. A wrong name gives the list of names       |
-| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's                | `batchSize` over 1 breaks notes held from one 5 s piece to the next |
-| `minNoteMs`                                       | 60                          |                                                                     |
-| `keepPrevious`                                    | `on`                        | `on`, `safe` or `off`: see below                                    |
-| `limitMinutes`                                    | 20                          | The model is stopped after this                                     |
-| `setupMinutes`                                    | 30                          |                                                                     |
-| `environments`                                    | `~/.cache/swamp-muscriptor` |                                                                     |
-| `uv`                                              | `uv`                        |                                                                     |
+| Setting                                           | Default                     |                                                                                        |
+| ------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------- |
+| `version`                                         | `0.4.0`                     | MuScriptor's, exact                                                                    |
+| `packagesBefore`                                  | `2026-12-20T05:51:14Z`      | Its dependencies are the newest from before then                                       |
+| `model`                                           | `medium`                    | `small`, `medium`, `large`                                                             |
+| `weightsRevision`                                 | `null`                      | A commit on Hugging Face, of this `model` only; `null` is the one downloaded last      |
+| `device`                                          | `auto`                      | `cuda`, `mps`, `cpu`                                                                   |
+| `instruments`                                     | all                         | Only these can be heard. A wrong name gives the list of names                          |
+| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's                | `batchSize` over 1 breaks notes held from one 5 s piece to the next                    |
+| `minNoteMs`                                       | 60                          |                                                                                        |
+| `autoInstall`                                     | `true`                      | `transcribe` downloads a missing environment or missing weights; `false` stops instead |
+| `keepPrevious`                                    | `on`                        | `on`, `safe` or `off`: see below                                                       |
+| `limitMinutes`                                    | 20                          | The model is stopped after this                                                        |
+| `setupMinutes`                                    | 30                          |                                                                                        |
+| `environments`                                    | `~/.cache/swamp-muscriptor` |                                                                                        |
+| `uv`                                              | `uv`                        |                                                                                        |
 
 A setting can come from an environment variable, in the behavior's YAML. Under `swamp serve` that is the service's
 environment, not your shell's:
@@ -59,6 +60,19 @@ environment, not your shell's:
 globalArguments:
   device: '${{ has(env.MUSCRIPTOR_DEVICE) ? env.MUSCRIPTOR_DEVICE : "auto" }}'
 ```
+
+### Which weights
+
+| `model`                  | `weightsRevision`                     |                                                                                   |
+| ------------------------ | ------------------------------------- | --------------------------------------------------------------------------------- |
+| any                      | `null`                                | The weights of that size downloaded last; the newest if there are none            |
+| any                      | one of its own commits                | Exactly those                                                                     |
+| another one, for one run | set on the behavior                   | The behavior's revision is left out: it belongs to its own model                  |
+| any                      | another size's commit, or none at all | Stops, and says whose it is if that is known, and where the right ones are listed |
+| any                      | an early commit without weights       | Stops and says so                                                                 |
+
+Each size has a licence of its own to accept on Hugging Face; without it the run stops and says where. The record of a
+transcription has the revision that was used, whatever was asked for.
 
 ## Another version
 
@@ -85,11 +99,12 @@ swamp behavior run muscriptor prune                                    # only sa
 swamp behavior run muscriptor prune --input dryRun:json=false --input weights:json=true
 ```
 
-`weights` also deletes the other sizes. An environment comes back by itself, weights only by `install`.
+`weights` also deletes the other sizes. Both are downloaded again when they are needed.
 
 ## Good to know
 
-- Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
+- Only `install` and a download of something missing go online. The model runs with Hugging Face's library in offline
+  mode, and the audio never leaves the machine. Newer weights are only fetched by `install`.
 - It runs two programs, never through a shell: `uv`, and the Python of the environment uv made. They see only the
   variables listed in `_lib/process.ts`. `version` and `packagesBefore` are checked before they reach uv.
 - If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes; uv
