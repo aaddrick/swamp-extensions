@@ -17,15 +17,16 @@ swamp behavior run muscriptor install       # the Python environment (about 6 GB
 swamp behavior run muscriptor transcribe --input name=my-song --input path=/music/my-song.wav
 ```
 
-From another behavior: `context.runModel({ definition: "muscriptor", method: "transcribe", arguments: { name, data: { behavior: "recordings", name: "file-my-song" } } })`.
+From another behavior:
+`context.runModel({ definition: "muscriptor", method: "transcribe", arguments: { name, data: { behavior: "recordings", name: "file-my-song" } } })`.
 
 ## What it writes
 
-| Data | |
-|---|---|
-| `midi-<name>` | A track per instrument, without notes shorter than `minNoteMs`. The model hears no loudness and no tempo: every note is as loud, and 120 bpm is only the clock |
-| `notes-<name>` | All the model heard, as JSON |
-| `transcription-<name>` | The audio's SHA-256, the version, weights revision and settings, and the notes kept and dropped per instrument |
+| Data                   |                                                                                                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `midi-<name>`          | A track per instrument, without notes shorter than `minNoteMs`. The model hears no loudness and no tempo: every note is as loud, and 120 bpm is only the clock |
+| `notes-<name>`         | All the model heard, as JSON                                                                                                                                   |
+| `transcription-<name>` | The audio's SHA-256, the version, weights revision and settings, and the notes kept and dropped per instrument                                                 |
 
 The same audio with the same settings isn't heard twice (`again` does it anyway). Changing only `minNoteMs` makes the
 MIDI again without the model. MuScriptor's own correction of a lag of up to 25 ms isn't used.
@@ -35,21 +36,21 @@ MIDI again without the model. MuScriptor's own correction of a lag of up to 25 m
 On the behavior, as global arguments. All but the last four can also be given to `transcribe`, for that run only:
 `--input model=large`, `--input 'instruments:json=["voice"]'`.
 
-| Setting | Default | |
-|---|---|---|
-| `version` | `0.4.0` | MuScriptor's, exact |
-| `packagesBefore` | `2026-12-20T05:51:14Z` | Its dependencies are the newest from before then |
-| `model` | `medium` | `small`, `medium`, `large` |
-| `weightsRevision` | `null` | A commit on Hugging Face; `null` is the one downloaded last |
-| `device` | `auto` | `cuda`, `mps`, `cpu` |
-| `instruments` | all | Only these can be heard. A wrong name gives the list of names |
-| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's | `batchSize` over 1 breaks notes held from one 5 s piece to the next |
-| `minNoteMs` | 60 | |
-| `keepPrevious` | `on` | `on`, `safe` or `off`: see below |
-| `limitMinutes` | 20 | The model is stopped after this |
-| `setupMinutes` | 30 | |
-| `environments` | `~/.cache/swamp-muscriptor` | |
-| `uv` | `uv` | |
+| Setting                                           | Default                     |                                                                     |
+| ------------------------------------------------- | --------------------------- | ------------------------------------------------------------------- |
+| `version`                                         | `0.4.0`                     | MuScriptor's, exact                                                 |
+| `packagesBefore`                                  | `2026-12-20T05:51:14Z`      | Its dependencies are the newest from before then                    |
+| `model`                                           | `medium`                    | `small`, `medium`, `large`                                          |
+| `weightsRevision`                                 | `null`                      | A commit on Hugging Face; `null` is the one downloaded last         |
+| `device`                                          | `auto`                      | `cuda`, `mps`, `cpu`                                                |
+| `instruments`                                     | all                         | Only these can be heard. A wrong name gives the list of names       |
+| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's                | `batchSize` over 1 breaks notes held from one 5 s piece to the next |
+| `minNoteMs`                                       | 60                          |                                                                     |
+| `keepPrevious`                                    | `on`                        | `on`, `safe` or `off`: see below                                    |
+| `limitMinutes`                                    | 20                          | The model is stopped after this                                     |
+| `setupMinutes`                                    | 30                          |                                                                     |
+| `environments`                                    | `~/.cache/swamp-muscriptor` |                                                                     |
+| `uv`                                              | `uv`                        |                                                                     |
 
 A setting can come from an environment variable, in the behavior's YAML. Under `swamp serve` that is the service's
 environment, not your shell's:
@@ -62,16 +63,16 @@ globalArguments:
 ## Another version
 
 Set `version`, and `packagesBefore` to a moment after its release. The next `transcribe` makes a new environment beside
-the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again. `cutShort` goes by the
-text of a warning in MuScriptor ("did not emit EOS"): look whether a new version still says that.
+the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again.
+`cutShort` goes by the text of a warning in MuScriptor ("did not emit EOS"): look whether a new version still says that.
 
 What happens to the previous one is up to `keepPrevious`:
 
-| | Other environments in the folder | Other revisions of the same weights |
-|---|---|---|
-| `on` | stay | stay |
-| `safe` | deleted after a transcription with the new one succeeds | the same |
-| `off` | deleted before the new one is made: never two at once, but nothing to go back to if it fails | as with `safe`, because getting them back takes a download by hand |
+|        | Other environments in the folder                                                             | Other revisions of the same weights                                |
+| ------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `on`   | stay                                                                                         | stay                                                               |
+| `safe` | deleted after a transcription with the new one succeeds                                      | the same                                                           |
+| `off`  | deleted before the new one is made: never two at once, but nothing to go back to if it fails | as with `safe`, because getting them back takes a download by hand |
 
 An environment that another behavior or repo is using is never deleted. The weights are in Hugging Face's cache, which
 every program on the machine shares: with `safe` or `off`, give all behaviors that use one model the same revision.
@@ -91,11 +92,13 @@ swamp behavior run muscriptor prune --input dryRun:json=false --input weights:js
 - Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
 - It runs two programs, never through a shell: `uv`, and the Python of the environment uv made. They see only the
   variables listed in `_lib/process.ts`. `version` and `packagesBefore` are checked before they reach uv.
-- If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder,
-  which `prune` deletes; uv may still be downloading into it for a while, so check that it is gone first.
+- If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes; uv
+  may still be downloading into it for a while, so check that it is gone first.
 - `forget {names}` deletes transcriptions.
-- With `weightsRevision: null`, weights that `install` fetched later are used for new audio; audio already heard needs `again`.
-- A note still sounding where the audio ends counts as 10 ms long, and so is left out. Don't cut a clip in the middle of one.
+- With `weightsRevision: null`, weights that `install` fetched later are used for new audio; audio already heard needs
+  `again`.
+- A note still sounding where the audio ends counts as 10 ms long, and so is left out. Don't cut a clip in the middle of
+  one.
 - `cutShort` in the record counts pieces of 5 s the model gave up on: notes are missing there.
 - `installed` lists every package, to compare two machines by.
 
