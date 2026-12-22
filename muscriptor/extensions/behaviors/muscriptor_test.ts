@@ -117,6 +117,22 @@ Deno.test("MIDI: a named track per instrument, short notes left out, drums on ch
   assertEquals(tracks.slice(1).map(on), [[[0, 48]], [[1, 60], [1, 64]], [[9, 36]]]); // 60 ms stays, 59 goes
 });
 
+Deno.test("MIDI: exactly these bytes, worked out by hand from the MIDI file spec", () => {
+  const heard = {
+    programs: { clean_guitar: 27 },
+    notes: [[60, 0, 0.5, "clean_guitar"]] as [number, number, number, string][],
+    drums: [[36, 0.3]] as [number, number][],
+  };
+  const text = (s: string) => [...new TextEncoder().encode(s)].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+  const expected = [
+    `${text("MThd")} 00 00 00 06 00 01 00 03 01 f4`, // format 1, three tracks, 500 ticks a beat
+    `${text("MTrk")} 00 00 00 0b 00 ff 51 03 07 a1 20 00 ff 2f 00`, // 120 bpm, so a tick is a millisecond
+    `${text("MTrk")} 00 00 00 20 00 ff 03 0c ${text("clean guitar")} 00 c0 1b 00 90 3c 64 83 74 80 3c 00 00 ff 2f 00`,
+    `${text("MTrk")} 00 00 00 16 00 ff 03 05 ${text("drums")} 82 2c 99 24 64 64 89 24 00 00 ff 2f 00`,
+  ].join(" ");
+  assertEquals([...toMidi(heard, 60).bytes].map((b) => b.toString(16).padStart(2, "0")).join(" "), expected);
+});
+
 Deno.test("transcribe: makes the environment once, listens, and does nothing the second time", async () => {
   await using t = await setup();
   assertEquals(await t.transcribe(), ["notes-s", "midi-s", "transcription-s"]);
