@@ -72,21 +72,28 @@ What happens to the previous one is up to `keepPrevious`:
 | `safe` | deleted after a transcription with the new one succeeds | the same |
 | `off` | deleted before the new one is made: never two at once, but nothing to go back to if it fails | as with `safe`, because getting them back takes a download by hand |
 
-A run with its own `version`, `packagesBefore`, `model` or `weightsRevision` deletes nothing. By hand:
+An environment that another behavior or repo is using is never deleted. The weights are in Hugging Face's cache, which
+every program on the machine shares: with `safe` or `off`, give all behaviors that use one model the same revision.
+`transcribe` with its own `version`, `packagesBefore`, `model` or `weightsRevision` deletes nothing, and neither does
+`install`. Whether the version can be had is looked up before anything is deleted. If deleting fails, that is a warning,
+and the next new transcription tries again. By hand:
 
 ```bash
 swamp behavior run muscriptor prune                                    # only says what would go
 swamp behavior run muscriptor prune --input dryRun:json=false --input weights:json=true
 ```
 
-`weights` also deletes the other sizes. Hugging Face's cache is shared: another program may use them. An environment
-comes back by itself, weights only by `install`.
+`weights` also deletes the other sizes. An environment comes back by itself, weights only by `install`.
 
 ## Good to know
 
 - Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
 - If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes.
 - `forget {names}` deletes transcriptions.
+- With `weightsRevision: null`, weights that `install` fetched later are used for new audio; audio already heard needs `again`.
+- A note still sounding where the audio ends counts as 10 ms long, and so is left out. Don't cut a clip in the middle of one.
+- `cutShort` in the record counts pieces of 5 s the model gave up on: notes are missing there.
+- `installed` lists every package, to compare two machines by.
 
 ## Tests
 

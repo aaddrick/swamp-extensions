@@ -14,14 +14,14 @@
  * Every setting is a global argument, and most can be given to `transcribe` for one run.
  */
 import { z } from "npm:zod@4";
-import { environment, others, pythonOf, type Wanted } from "./_lib/environment.ts";
+import { folderName, ifUnused, others, pythonOf, type Wanted, withEnvironment } from "./_lib/environment.ts";
 import { type Heard, HeardSchema, toMidi } from "./_lib/midi.ts";
 import { type RunTool, runTool } from "./_lib/process.ts";
 import { SCRIPT } from "./_lib/script.ts";
 
 /** The settings that can also be given for one run. */
 const settings = {
-  version: z.string().regex(/^\d+(\.\d+)+([a-z]+\d+)?$/, "an exact version, such as 0.4.0").describe(
+  version: z.string().regex(/^\d+(\.\d+)+((a|b|rc|\.post|\.dev)\d+)?$/, "an exact version, such as 0.4.0").describe(
     "MuScriptor's version on PyPI, exact",
   ),
   packagesBefore: z.string().datetime().describe(
@@ -86,7 +86,7 @@ export const TranscribeArgs = z.object({
 }).refine((a) => !a.path !== !a.data, "give either path or data");
 type TranscribeArgs = z.infer<typeof TranscribeArgs>;
 
-/** What decides what is heard. The device is not in it: it only decides how fast. */
+/** What decides what is heard. The device matters a little too (it sets the precision): it is recorded beside this. */
 const UsedSchema = z.object({
   version: settings.version,
   packagesBefore: settings.packagesBefore,
@@ -116,6 +116,7 @@ export const TranscriptionSchema = z.object({
   loadSec: z.number(),
   transcribeSec: z.number(),
   peakGpuMb: z.number().nullable(),
+  cutShort: z.number().int().describe("times the model gave up on a 5 s piece, leaving its end out"),
 });
 export type Transcription = z.infer<typeof TranscriptionSchema>;
 
@@ -125,6 +126,7 @@ const InstalledSchema = z.object({
   version: z.string(),
   packagesBefore: z.string(),
   environment: z.string(),
+  packages: z.array(z.string()).describe("all of them, with versions"),
   model: z.string(),
   weightsRevision: z.string(),
   installedAt: z.string(),
@@ -132,6 +134,8 @@ const InstalledSchema = z.object({
 const PrunedSchema = z.object({
   prunedAt: z.string(),
   dryRun: z.boolean().describe("true: nothing was deleted"),
+  keeping: z.string(),
+  inUse: z.array(z.string()).describe("environments left because someone is using or making them"),
   environments: z.array(z.string()),
   weights: z.array(WeightsSchema),
 });
@@ -151,7 +155,7 @@ export type Ctx = {
   definition: { name: string };
   modelType: unknown;
   modelId: string;
-  logger: { info(msg: string): void };
+  logger: { info(msg: string): void; warn(msg: string): void };
   readResource(name: string): Promise<unknown>;
   readModelData(behavior: string, spec?: string): Promise<Record_[]>;
   writeResource(spec: string, name: string, data: Record<string, unknown>): Promise<Handle>;
@@ -180,14 +184,17 @@ export function methods(run: RunTool = runTool) {
       if (!home) throw new Error("HOME isn't set: give environments as a whole path");
       return home;
     });
-  const ready = (ctx: Ctx, wanted: Wanted) => {
+  const inEnvironment = <T>(
+    ctx: Ctx,
+    wanted: Wanted,
+    work: (folder: string) => Promise<T>,
+    beforeMaking = () => Promise.resolve(),
+  ) => {
     const { uv, setupMinutes } = ctx.globalArgs;
-    return environment(
-      rootOf(ctx),
-      wanted,
-      { uv, setupMinutes, signal: ctx.signal, run },
-      () => ctx.logger.info(`making the environment of MuScriptor ${wanted.version}: several GB, only the first time`),
-    );
+    return withEnvironment(rootOf(ctx), wanted, { uv, setupMinutes, signal: ctx.signal, run }, () => {
+      ctx.logger.info(`making the environment of MuScriptor ${wanted.version}: several GB, only the first time`);
+      return beforeMaking();
+    }, work);
   };
 
   /** Have the script do one thing, in `folder`'s Python. */
@@ -215,41 +222,48 @@ export function methods(run: RunTool = runTool) {
     }
   }
 
-  /** Delete the other environments and the weights `unused` picks, or only say which. */
-  async function clear(
-    ctx: Ctx,
-    wanted: Wanted,
-    folder: string,
-    opt: { dryRun: boolean; unfinished: boolean; unused?: (w: Weights[]) => Weights[] },
-  ) {
-    const root = rootOf(ctx), environments = await others(root, wanted, opt.unfinished);
-    const weights = opt.unused
-      ? opt.unused(z.array(WeightsSchema).parse(await ask(ctx, folder, "weights", {}, 5)))
-      : [];
-    if (!opt.dryRun) {
-      if (weights.length) await ask(ctx, folder, "delete", { revisions: weights.map((w) => w.revision) }, 5);
-      for (const e of environments) await Deno.remove(`${root}/${e}`, { recursive: true });
+  /** Delete the other environments nobody is using, or only say which. */
+  async function clear(ctx: Ctx, wanted: Wanted, opt: { dryRun: boolean; unfinished: boolean }) {
+    const root = rootOf(ctx), environments: string[] = [], inUse: string[] = [];
+    for (const name of await others(root, wanted, opt.unfinished)) {
+      const free = await ifUnused(root, name, async () => {
+        if (!opt.dryRun) await Deno.remove(`${root}/${name}`, { recursive: true });
+      });
+      (free ? environments : inUse).push(name);
     }
-    const names = [...environments, ...weights.map((w) => `the ${w.model} weights ${w.revision.slice(0, 8)}`)];
-    ctx.logger.info(`${opt.dryRun ? "would delete" : "deleted"} ${names.join(", ") || "nothing"}`);
-    return names.length || opt.dryRun
-      ? [
-        await ctx.writeResource("pruned", "pruned", {
-          prunedAt: new Date().toISOString(),
-          dryRun: opt.dryRun,
-          environments,
-          weights,
-        }),
-      ]
-      : [];
+    return { environments, inUse };
   }
 
-  /** The environment to use; with keepPrevious off, the others go before a missing one is made. */
-  async function prepare(ctx: Ctx, g: GlobalArgs, usual: boolean): Promise<{ folder: string; handles: Handle[] }> {
-    const handles = usual && g.keepPrevious === "off"
-      ? await clear(ctx, g, "", { dryRun: false, unfinished: false })
-      : [];
-    return { folder: await ready(ctx, g), handles };
+  /** Delete the weights `unused` picks, or only say which. */
+  async function clearWeights(ctx: Ctx, folder: string, dryRun: boolean, unused: (w: Weights[]) => Weights[]) {
+    const weights = unused(z.array(WeightsSchema).parse(await ask(ctx, folder, "weights", {}, 5)));
+    if (!dryRun && weights.length) await ask(ctx, folder, "delete", { revisions: weights.map((w) => w.revision) }, 5);
+    return weights;
+  }
+
+  /** Record what was deleted, if anything was. */
+  async function pruned(
+    ctx: Ctx,
+    wanted: Wanted,
+    dryRun: boolean,
+    gone: { environments: string[]; inUse: string[]; weights?: Weights[] },
+  ) {
+    const { environments, inUse, weights = [] } = gone;
+    const names = [...environments, ...weights.map((w) => `the ${w.model} weights ${w.revision.slice(0, 8)}`)];
+    const busy = inUse.length ? `; left ${inUse.join(", ")}, in use` : "";
+    ctx.logger.info(
+      `${dryRun ? "would delete" : "deleted"} ${names.join(", ") || "nothing"}${busy}; keeping ${folderName(wanted)}`,
+    );
+    if (!names.length && !dryRun) return [];
+    const data = {
+      prunedAt: new Date().toISOString(),
+      dryRun,
+      keeping: folderName(wanted),
+      environments,
+      inUse,
+      weights,
+    };
+    return [await ctx.writeResource("pruned", "pruned", data)];
   }
 
   async function read(ctx: Ctx, args: TranscribeArgs): Promise<{ audio: string; bytes: Uint8Array }> {
@@ -264,25 +278,27 @@ export function methods(run: RunTool = runTool) {
   return {
     install: {
       description:
-        "Make MuScriptor's Python environment and download the weights (needs `uvx hf auth login` once, and the licence accepted)",
+        "Make MuScriptor's Python environment and download the weights; deletes nothing (needs `uvx hf auth login` once, and the licence accepted)",
       kind: "action" as const,
       arguments: z.object({}),
       execute: async (_: unknown, ctx: Ctx) => {
         const { version, packagesBefore, model, weightsRevision, setupMinutes } = ctx.globalArgs;
-        const { folder, handles } = await prepare(ctx, ctx.globalArgs, true);
-        const { revision } = z.object({ revision: z.string() }).parse(
-          await ask(ctx, folder, "fetch", { size: model, revision: weightsRevision }, setupMinutes),
-        );
-        const now = {
-          version,
-          packagesBefore,
-          environment: folder,
-          model,
-          weightsRevision: revision,
-          installedAt: new Date().toISOString(),
-        };
-        ctx.logger.info(`MuScriptor ${version} is ready, with the ${model} weights ${revision.slice(0, 8)}`);
-        return { dataHandles: [...handles, await ctx.writeResource("installed", "installed", now)] };
+        return await inEnvironment(ctx, { version, packagesBefore }, async (folder) => {
+          const { revision, packages } = z.object({ revision: z.string(), packages: z.array(z.string()) }).parse(
+            await ask(ctx, folder, "fetch", { size: model, revision: weightsRevision }, setupMinutes),
+          );
+          ctx.logger.info(`MuScriptor ${version} is ready, with the ${model} weights ${revision.slice(0, 8)}`);
+          const now = {
+            version,
+            packagesBefore,
+            environment: folder,
+            packages,
+            model,
+            weightsRevision: revision,
+            installedAt: new Date().toISOString(),
+          };
+          return { dataHandles: [await ctx.writeResource("installed", "installed", now)] };
+        });
       },
     },
     transcribe: {
@@ -301,7 +317,8 @@ export function methods(run: RunTool = runTool) {
         const own = async (name: string) => await ctx.dataRepository.getContent(ctx.modelType, ctx.modelId, name);
 
         const saved = await own(`notes-${args.name}`);
-        const last = saved ? NotesSchema.parse(JSON.parse(new TextDecoder().decode(saved))) : null;
+        // Notes from a version of this package with other settings don't parse: then it is heard again.
+        const last = saved ? NotesSchema.safeParse(JSON.parse(new TextDecoder().decode(saved))).data : null;
         const wanted = (revision: string) =>
           UsedSchema.parse({
             version,
@@ -315,34 +332,37 @@ export function methods(run: RunTool = runTool) {
             batchSize,
           });
         let notes =
-          !args.again && last?.audioSha256 === audioSha256 && same(last.used, wanted(last.used.weightsRevision))
+          !args.again && last?.audioSha256 === audioSha256 && same(last.used, wanted(last.used.weightsRevision)) &&
+            (device === "auto" || device === last.device)
             ? last
             : null;
         // Trying another version, model or revision for one run must not cost the usual one.
         const usual = (["version", "packagesBefore", "model", "weightsRevision"] as const).every((k) =>
           g[k] === ctx.globalArgs[k]
         );
-        let folder = "";
+        const fresh = !notes;
         if (!notes) {
-          const made = await prepare(ctx, g, usual);
-          folder = made.folder;
-          handles.push(...made.handles);
+          const makeRoom = async () => {
+            if (g.keepPrevious !== "off" || !usual) return;
+            handles.push(...await pruned(ctx, g, false, await clear(ctx, g, { dryRun: false, unfinished: false })));
+          };
           const dir = await Deno.makeTempDir({ prefix: "muscriptor-audio-" });
           let heard: Heard;
           try {
             await Deno.writeFile(`${dir}/audio`, sound);
+            const given = {
+              audio: `${dir}/audio`,
+              model,
+              revision: g.weightsRevision,
+              device,
+              instruments,
+              beamSize,
+              cfgCoef,
+              temperature,
+              batchSize,
+            };
             heard = HeardSchema.parse(
-              await ask(ctx, folder, "transcribe", {
-                audio: `${dir}/audio`,
-                model,
-                revision: g.weightsRevision,
-                device,
-                instruments,
-                beamSize,
-                cfgCoef,
-                temperature,
-                batchSize,
-              }, g.limitMinutes),
+              await inEnvironment(ctx, g, (folder) => ask(ctx, folder, "transcribe", given, g.limitMinutes), makeRoom),
             );
           } finally {
             await Deno.remove(dir, { recursive: true });
@@ -377,11 +397,12 @@ export function methods(run: RunTool = runTool) {
           loadSec: notes.loadSec,
           transcribeSec: notes.transcribeSec,
           peakGpuMb: notes.peakGpuMb,
+          cutShort: notes.cutShort,
         };
         const before = await ctx.readResource(`transcription-${args.name}`) as Transcription | null;
         const midi = await own(`midi-${args.name}`);
         if (
-          !folder && before && midi && await sha256(midi) === record.midiSha256 &&
+          !fresh && before && midi && await sha256(midi) === record.midiSha256 &&
           same({ ...before, transcribedAt: "", audio: "" }, { ...record, transcribedAt: "", audio: "" })
         ) {
           ctx.logger.info(`${args.name} is already transcribed from this audio with these settings: nothing to do`);
@@ -398,11 +419,23 @@ export function methods(run: RunTool = runTool) {
             parts.filter((p) => p.notes).length
           } parts, ${record.dropped} short ones left out`,
         );
+        if (record.cutShort) {
+          ctx.logger.warn(
+            `${args.name}: the model gave up on ${record.cutShort} pieces of 5 s: notes are missing there`,
+          );
+        }
 
-        if (folder && g.keepPrevious !== "on" && usual) {
+        if (fresh && g.keepPrevious !== "on" && usual) {
           const unused = (all: Weights[]) =>
             all.filter((w) => w.model === model && w.revision !== notes!.used.weightsRevision);
-          handles.push(...await clear(ctx, g, folder, { dryRun: false, unfinished: false, unused }));
+          try {
+            const weights = await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, false, unused));
+            const gone = await clear(ctx, g, { dryRun: false, unfinished: false });
+            handles.push(...await pruned(ctx, g, false, { ...gone, weights }));
+          } catch (e) {
+            // The transcription is good and saved. The next one tries this again.
+            ctx.logger.warn(`could not delete the previous version: ${e instanceof Error ? e.message : e}`);
+          }
         }
         return { dataHandles: handles };
       },
@@ -418,7 +451,7 @@ export function methods(run: RunTool = runTool) {
         ),
       }),
       execute: async (args: { dryRun: boolean; weights: boolean }, ctx: Ctx) => {
-        const g = ctx.globalArgs, folder = args.weights ? await ready(ctx, g) : "";
+        const g = ctx.globalArgs;
         const unused = (all: Weights[]) => {
           const kept = all.find((w) =>
             w.model === g.model && (g.weightsRevision ? w.revision === g.weightsRevision : w.main)
@@ -430,13 +463,13 @@ export function methods(run: RunTool = runTool) {
           }
           return all.filter((w) => w !== kept);
         };
-        return {
-          dataHandles: await clear(ctx, g, folder, {
-            dryRun: args.dryRun,
-            unfinished: true,
-            ...(args.weights ? { unused } : {}),
-          }),
-        };
+        const missing = () =>
+          Promise.reject(new Error("deleting weights needs the environment, which isn't there: run install first"));
+        const weights = args.weights
+          ? await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, args.dryRun, unused), missing)
+          : [];
+        const gone = await clear(ctx, g, { dryRun: args.dryRun, unfinished: true });
+        return { dataHandles: await pruned(ctx, g, args.dryRun, { ...gone, weights }) };
       },
     },
     forget: {
@@ -445,8 +478,8 @@ export function methods(run: RunTool = runTool) {
       arguments: z.object({ names: z.array(Name) }),
       execute: async ({ names }: { names: string[] }, ctx: Ctx) => {
         for (const name of names) {
-          // The record last: if this breaks off, it still says there is something to delete.
-          for (const spec of ["notes", "midi", "transcription"]) {
+          // The notes last: they are written first, so whatever there is of a transcription, there are notes.
+          for (const spec of ["transcription", "midi", "notes"]) {
             await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `${spec}-${name}`);
           }
         }

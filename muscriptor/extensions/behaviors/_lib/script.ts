@@ -5,7 +5,7 @@
  * Arguments: what to do, its settings as JSON, and the file to write the answer to, as JSON.
  */
 export const SCRIPT = String.raw`
-import json, os, sys, threading, time
+import json, os, sys, threading, time, warnings
 
 what, given, out = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -39,7 +39,8 @@ def fetch(size, revision):
             raise
         sys.exit("Hugging Face refused %s. Accept its licence at https://huggingface.co/%s, sign in on this "
                  "machine with 'uvx hf auth login', then run install again" % (repo(size), repo(size)))
-    return {"revision": os.path.basename(path)}
+    from importlib.metadata import distributions
+    return {"revision": os.path.basename(path), "packages": sorted("%s==%s" % (d.name, d.version) for d in distributions())}
 
 
 def weights():
@@ -70,8 +71,14 @@ def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, t
                  % (model, " at revision " + revision if revision else ""))
     import torch
     from muscriptor import NoteEndEvent, NoteStartEvent, TranscriptionModel
+    # MuScriptor only warns when it gives up on a piece of the audio.
+    warnings.simplefilter("always")
+    cut, show = [], warnings.showwarning
+    warnings.showwarning = lambda message, *more: (cut.append(1) if "did not emit EOS" in str(message) else None, show(message, *more))
     began = time.monotonic()
     loaded = TranscriptionModel.load_model(path, device=None if device == "auto" else device)
+    # Not public, and needed at the end: a version without them should fail before the long part.
+    used, program = loaded._device.type, loaded._program_for_instrument
     ready = time.monotonic()
     raw, held = [], {}
     for ev in loaded.transcribe(
@@ -87,12 +94,13 @@ def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, t
             if on is not None:
                 raw.append((on.pitch, on.start_time, ev.end_time, on.instrument))
     raw.sort(key=lambda n: (n[1], n[0], n[3]))
-    used = loaded._device.type
+    if held:
+        sys.exit("%d notes never ended: this version of MuScriptor works differently" % len(held))
     return {
-        "revision": os.path.basename(os.path.dirname(path)), "device": used,
+        "revision": os.path.basename(os.path.dirname(path)), "device": used, "cutShort": len(cut),
         "loadSec": round(ready - began, 1), "transcribeSec": round(time.monotonic() - ready, 1),
         "peakGpuMb": round(torch.cuda.max_memory_reserved() / 2**20) if used == "cuda" else None,
-        "programs": {i: loaded._program_for_instrument(i) for i in sorted({n[3] for n in raw} - {"drums"})},
+        "programs": {i: program(i) for i in sorted({n[3] for n in raw} - {"drums"})},
         "notes": [[p, round(s, 4), round(e, 4), i] for p, s, e, i in raw if i != "drums"],
         "drums": [[p, round(s, 4)] for p, s, _, i in raw if i == "drums"],
     }

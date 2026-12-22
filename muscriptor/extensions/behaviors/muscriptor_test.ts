@@ -1,7 +1,7 @@
 // Without uv or the model: `run` is a stand-in that makes the folders and answers as the script does.
 import { assert, assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
 import { parseMidi } from "npm:midi-file@1.2.4";
-import { folderName } from "./_lib/environment.ts";
+import { folderName, withEnvironment } from "./_lib/environment.ts";
 import { toMidi } from "./_lib/midi.ts";
 import { type RunTool, runTool } from "./_lib/process.ts";
 import { type Ctx, GlobalArgs, methods, TranscribeArgs } from "./muscriptor.ts";
@@ -13,6 +13,7 @@ const said = {
   loadSec: 1,
   transcribeSec: 2,
   peakGpuMb: 3,
+  cutShort: 0,
   programs: { acoustic_piano: 0, voice: 52, violin: 40 },
   notes: [[60, 0.5, 1, "voice"], [64, 1, 1.06, "voice"], [65, 1.2, 1.259, "voice"], [48, 0.5, 2, "acoustic_piano"], [
     50,
@@ -29,25 +30,32 @@ const weights = [
 ];
 
 async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<string, string> = {}) {
-  const root = await Deno.makeTempDir(), asked: [string, Record<string, unknown>][] = [], uv: string[][] = [];
+  const root = await Deno.makeTempDir(),
+    asked: [string, Record<string, unknown>][] = [],
+    uv: string[][] = [],
+    warned: string[] = [];
   await Deno.writeTextFile(`${root}/a.wav`, "RIFF");
   const no = (stderr: string) => Promise.resolve({ success: false, stdout: "", stderr, timedOut: false });
   const run: RunTool = async (command, args, opt) => {
     if (command === "uv") {
       uv.push(args);
-      if (fail[args[0]]) return no(fail[args[0]]);
+      const step = args[1] === "compile" ? "resolve" : args[0];
+      if (fail[step]) return no(fail[step]);
       if (!args.includes("--no-cache")) await Deno.mkdir(opt.env!.UV_CACHE_DIR, { recursive: true });
       if (args[0] === "venv") {
-        if (await Deno.stat(args.at(-1)!).catch(() => null)) return no("A directory already exists");
-        await Deno.mkdir(`${args.at(-1)}/bin`, { recursive: true });
-        await Deno.writeTextFile(`${args.at(-1)}/bin/python`, "");
+        if (await Deno.stat(args.find((a) => a.endsWith(".part"))!).catch(() => null)) {
+          return no("A directory already exists");
+        }
+        await Deno.mkdir(`${args.find((a) => a.endsWith(".part"))}/bin`, { recursive: true });
+        await Deno.writeTextFile(`${args.find((a) => a.endsWith(".part"))}/bin/python`, "");
       }
     } else {
       const [, , what, given, out] = args;
       asked.push([what, JSON.parse(given)]);
       if (fail[what]) return no(fail[what]);
       await Deno.stat(command); // the environment is there
-      const answer = { transcribe: said, weights, delete: [], fetch: { revision: REV } }[what];
+      const answer =
+        { transcribe: said, weights, delete: [], fetch: { revision: REV, packages: ["muscriptor==0.4.0"] } }[what];
       await Deno.writeTextFile(out, JSON.stringify(answer));
     }
     return { success: true, stdout: "", stderr: "", timedOut: false };
@@ -59,7 +67,7 @@ async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<stri
     definition: { name: "muscriptor" },
     modelType: {},
     modelId: "me",
-    logger: { info: () => {} },
+    logger: { info: () => {}, warn: (m) => warned.push(m) },
     readResource: (n) => Promise.resolve(structuredClone(records.get(n)) ?? null),
     readModelData: (b) =>
       Promise.resolve(b === "recordings" ? [{ name: "file-x", attributes: {}, modelType: "t", modelId: "r" }] : []),
@@ -75,6 +83,7 @@ async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<stri
   return {
     root,
     ctx,
+    warned,
     asked,
     uv,
     files,
@@ -83,7 +92,8 @@ async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<stri
     transcribe: async (more: Record<string, unknown> = {}) =>
       (await m.transcribe.execute(TranscribeArgs.parse({ name: "s", path: `${root}/a.wav`, ...more }), ctx)).dataHandles
         .map((h) => h.name),
-    folders: async () => (await Array.fromAsync(Deno.readDir(`${root}/env`))).map((e) => e.name).sort(),
+    folders: async () =>
+      (await Array.fromAsync(Deno.readDir(`${root}/env`))).filter((e) => e.isDirectory).map((e) => e.name).sort(),
     heardTimes: () => asked.filter(([w]) => w === "transcribe").length,
     [Symbol.asyncDispose]: () => Deno.remove(root, { recursive: true }),
   };
@@ -99,10 +109,10 @@ Deno.test("transcribe: makes the environment once, listens, and does nothing the
   await using t = await setup();
   assertEquals(await t.transcribe(), ["notes-s", "midi-s", "transcription-s"]);
   assertEquals(await t.folders(), ["muscriptor-0.4.0_20261220055114Z"]);
-  assertEquals(t.uv[1].slice(-3), ["--exclude-newer", "2026-12-20T05:51:14Z", "muscriptor==0.4.0"]);
+  assertEquals(t.uv[2].slice(-5, -2), ["--exclude-newer", "2026-12-20T05:51:14Z", "muscriptor==0.4.0"]);
   assertEquals((t.records.get("transcription-s")!.used as { weightsRevision: string }).weightsRevision, REV);
   assertEquals(await t.transcribe(), []);
-  assertEquals([t.uv.length, t.heardTimes()], [2, 1]);
+  assertEquals([t.uv.length, t.heardTimes()], [3, 1]);
   assertEquals((await t.transcribe({ again: true })).length, 3);
   assertEquals(t.heardTimes(), 2);
 });
@@ -183,6 +193,50 @@ Deno.test("keepPrevious off: the old environment goes before the new one is made
   await using u = await setup({ keepPrevious: "off" });
   await u.transcribe();
   assertEquals(u.asked.map(([w]) => w), ["transcribe", "weights", "delete"]);
+
+  // A version that can't be had, such as with packagesBefore forgotten, costs nothing.
+  await using v = await setup({ keepPrevious: "off" }, { resolve: "no version of muscriptor==0.4.0" });
+  await Deno.mkdir(`${v.root}/env/muscriptor-0.3.0_20260101000000Z`, { recursive: true });
+  await assertRejects(() => v.transcribe(), Error, "later than the release of 0.4.0?");
+  assertEquals((await v.folders()).length, 1);
+});
+
+Deno.test("an environment someone is using is not deleted, by prune or a new version", async () => {
+  await using t = await setup({ keepPrevious: "safe" });
+  const old = { version: "0.3.0", packagesBefore: "2026-01-01T00:00:00Z" }, name = folderName(old);
+  await Deno.mkdir(`${t.root}/env/${name}/bin`, { recursive: true });
+  await Deno.writeTextFile(`${t.root}/env/${name}/bin/python`, "");
+  const opt = { uv: "uv", setupMinutes: 1, signal: t.ctx.signal, run: () => Promise.reject(new Error("not needed")) };
+  await withEnvironment(`${t.root}/env`, old, opt, () => Promise.resolve(), async () => {
+    await t.transcribe();
+    await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
+    assertEquals((await t.folders()).length, 2);
+  });
+  await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
+  assertEquals((await t.folders()).length, 1);
+});
+
+Deno.test("two set-ups of one version at once: the first environment stays, whoever finishes second", async () => {
+  await using t = await setup();
+  await Promise.all([t.transcribe({ name: "a" }), t.transcribe({ name: "b" })]);
+  const marker = `${t.root}/env/${folderName({ version: "0.4.0", packagesBefore: "2026-12-20T05:51:14Z" })}/bin/python`;
+  const before = (await Deno.stat(marker)).ino;
+  assertEquals((await t.folders()).length, 1);
+  await t.transcribe({ name: "c" });
+  assertEquals((await Deno.stat(marker)).ino, before);
+});
+
+Deno.test("a clean-up that fails is a warning: the transcription stands", async () => {
+  await using t = await setup({ keepPrevious: "safe" }, { weights: "cache is broken" });
+  assertEquals(await t.transcribe(), ["notes-s", "midi-s", "transcription-s"]);
+  assertStringIncludes(t.warned.join(), "cache is broken");
+});
+
+Deno.test("stored notes this version can't read are heard again", async () => {
+  await using t = await setup();
+  await t.transcribe();
+  t.files.set("notes-s", new TextEncoder().encode('{"notes": [], "used": {}}'));
+  assertEquals((await t.transcribe()).length, 3);
 });
 
 Deno.test("prune: only says what would go, then deletes it; weights when asked", async () => {
@@ -197,6 +251,9 @@ Deno.test("prune: only says what would go, then deletes it; weights when asked",
   await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
   assertEquals(await t.folders(), ["muscriptor-0.4.0_20261220055114Z", "other"]);
   assert(!t.asked.some(([w]) => w === "delete"));
+  await using n = await setup(); // a dry run makes no environment
+  await assertRejects(() => n.m.prune.execute({ dryRun: true, weights: true }, n.ctx), Error, "run install first");
+  assertEquals(await n.folders(), []);
   t.ctx.globalArgs.model = "large"; // not downloaded: the ones there may be all there is
   await assertRejects(() => t.m.prune.execute({ dryRun: false, weights: true }, t.ctx), Error, "none are deleted");
 });
@@ -215,6 +272,7 @@ Deno.test("forget: notes, MIDI and record go; a name that isn't there is fine", 
 });
 
 Deno.test("a version is exact", () => {
+  assert(GlobalArgs.safeParse({ version: "0.5.0.post1" }).success);
   assert(!GlobalArgs.safeParse({ version: "latest" }).success);
   assert(!GlobalArgs.safeParse({ version: "../0.4.0" }).success);
 });

@@ -6,6 +6,7 @@ const Pitch = z.number().int().min(0).max(127);
 export const HeardSchema = z.object({
   revision: z.string().describe("of the weights"),
   device: z.string(),
+  cutShort: z.number().int().describe("times the model gave up on a 5 s piece, leaving its end out"),
   loadSec: z.number(),
   transcribeSec: z.number(),
   peakGpuMb: z.number().nullable(),

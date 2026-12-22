@@ -5,16 +5,10 @@ export type ToolOptions = { signal: AbortSignal; timeoutMs: number; input?: stri
 export type RunTool = (command: string, args: string[], opt: ToolOptions) => Promise<ToolResult>;
 
 const GRACE_MS = 5000;
-/** All a tool sees of swamp's environment: where programs, caches and the Hugging Face sign-in are. */
+/** All a tool sees of swamp's environment: where programs, caches, the GPU, a proxy and the Hugging Face sign-in are. */
 const PASSED = [
-  "PATH",
-  "HOME",
-  "XDG_CACHE_HOME",
-  "XDG_DATA_HOME",
-  "HF_HOME",
-  "HF_HUB_CACHE",
-  "HF_TOKEN",
-  "HF_TOKEN_PATH",
+  ...["PATH", "HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "HF_HOME", "HF_HUB_CACHE", "HF_TOKEN", "HF_TOKEN_PATH"],
+  ...["CUDA_VISIBLE_DEVICES", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"],
 ];
 
 function killGroup(pid: number, signal: Deno.Signal) {
