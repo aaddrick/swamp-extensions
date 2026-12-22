@@ -19,51 +19,34 @@ import { type Heard, HeardSchema, toMidi } from "./_lib/midi.ts";
 import { type RunTool, runTool } from "./_lib/process.ts";
 import { SCRIPT } from "./_lib/script.ts";
 
-/** The settings that can also be given for one run. */
-const settings = {
+/** Every setting, with its default. Written out in full: the registry's page is read from this text. */
+export const GlobalArgs = z.object({
   version: z.string().regex(/^\d+(\.\d+)+((a|b|rc|\.post|\.dev)\d+)?$/, "an exact version, such as 0.4.0").describe(
     "MuScriptor's version on PyPI, exact",
-  ),
+  ).default("0.4.0"),
   packagesBefore: z.string().datetime().describe(
     "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
-  ),
-  model: z.enum(["small", "medium", "large"]).describe("Which weights"),
+  ).default("2026-12-20T05:51:14Z"),
+  model: z.enum(["small", "medium", "large"]).describe("Which weights").default("medium"),
   weightsRevision: z.string().regex(/^[0-9a-f]{40}$/).nullable().describe(
     "Commit of the weights on Hugging Face; null is the one downloaded last",
-  ),
-  device: z.enum(["auto", "cuda", "mps", "cpu"]),
+  ).default(null),
+  device: z.enum(["auto", "cuda", "mps", "cpu"]).default("auto"),
   instruments: z.array(z.string().min(1)).describe(
     "Only these can be heard, such as voice or electric_bass; empty is all",
-  ),
-  beamSize: z.number().int().min(1),
-  cfgCoef: z.number().describe("How strongly the model is held to the audio and instruments; 1 is off"),
+  ).default([]),
+  beamSize: z.number().int().min(1).default(1),
+  cfgCoef: z.number().describe("How strongly the model is held to the audio and instruments; 1 is off").default(1),
   temperature: z.number().positive().nullable().describe(
     "Sample at this temperature; null takes the likeliest, the same every time",
-  ),
+  ).default(null),
   batchSize: z.number().int().min(1).describe(
     "Pieces of 5 s heard at once; over 1 is faster but breaks notes where pieces meet",
-  ),
-  minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI"),
+  ).default(1),
+  minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI").default(60),
   keepPrevious: z.enum(["on", "safe", "off"]).describe(
     "What happens to another version's environment, and to other revisions of the same weights. on: they stay. safe: deleted after a successful transcription. off: the environments are deleted before the new one is made, the weights as with safe",
-  ),
-};
-
-/** Every setting, with its default. */
-export const GlobalArgs = z.object({
-  ...settings,
-  version: settings.version.default("0.4.0"),
-  packagesBefore: settings.packagesBefore.default("2026-12-20T05:51:14Z"),
-  model: settings.model.default("medium"),
-  weightsRevision: settings.weightsRevision.default(null),
-  device: settings.device.default("auto"),
-  instruments: settings.instruments.default([]),
-  beamSize: settings.beamSize.default(1),
-  cfgCoef: settings.cfgCoef.default(1),
-  temperature: settings.temperature.default(null),
-  batchSize: settings.batchSize.default(1),
-  minNoteMs: settings.minNoteMs.default(60),
-  keepPrevious: settings.keepPrevious.default("on"),
+  ).default("on"),
   limitMinutes: z.number().positive().default(20).describe("The model is stopped after this long"),
   setupMinutes: z.number().positive().default(30).describe(
     "How long making the environment, or downloading weights, may take",
@@ -73,6 +56,22 @@ export const GlobalArgs = z.object({
   ),
   uv: z.string().min(1).default("uv"),
 });
+const { shape } = GlobalArgs;
+/** The settings that can also be given for one run. */
+const settings = {
+  version: shape.version.unwrap(),
+  packagesBefore: shape.packagesBefore.unwrap(),
+  model: shape.model.unwrap(),
+  weightsRevision: shape.weightsRevision.unwrap(),
+  device: shape.device.unwrap(),
+  instruments: shape.instruments.unwrap(),
+  beamSize: shape.beamSize.unwrap(),
+  cfgCoef: shape.cfgCoef.unwrap(),
+  temperature: shape.temperature.unwrap(),
+  batchSize: shape.batchSize.unwrap(),
+  minNoteMs: shape.minNoteMs.unwrap(),
+  keepPrevious: shape.keepPrevious.unwrap(),
+};
 /** The settings as `ctx.globalArgs` has them. */
 export type GlobalArgs = z.infer<typeof GlobalArgs>;
 
@@ -160,7 +159,7 @@ export type Ctx = {
   definition: { name: string };
   modelType: unknown;
   modelId: string;
-  logger: { info(msg: string): void; warn(msg: string): void };
+  logger: Record<"info" | "warn", (msg: string, values?: Record<string, unknown>) => void>;
   readResource(name: string): Promise<unknown>;
   readModelData(behavior: string, spec?: string): Promise<Record_[]>;
   writeResource(spec: string, name: string, data: Record<string, unknown>): Promise<Handle>;
@@ -197,7 +196,9 @@ export function methods(run: RunTool = runTool) {
   ) => {
     const { uv, setupMinutes } = ctx.globalArgs;
     return withEnvironment(rootOf(ctx), wanted, { uv, setupMinutes, signal: ctx.signal, run }, () => {
-      ctx.logger.info(`making the environment of MuScriptor ${wanted.version}: several GB, only the first time`);
+      ctx.logger.info("making the environment of MuScriptor {version}: several GB, only the first time", {
+        version: wanted.version,
+      });
       return beforeMaking();
     }, work);
   };
@@ -264,9 +265,11 @@ export function methods(run: RunTool = runTool) {
     const { environments, inUse, weights = [] } = gone;
     const names = [...environments, ...weights.map((w) => `the ${w.model} weights ${w.revision.slice(0, 8)}`)];
     const busy = inUse.length ? `; left ${inUse.join(", ")}, in use` : "";
-    ctx.logger.info(
-      `${dryRun ? "would delete" : "deleted"} ${names.join(", ") || "nothing"}${busy}; keeping ${folderName(wanted)}`,
-    );
+    const deleted = (names.join(", ") || "nothing") + busy, keeping = folderName(wanted);
+    ctx.logger.info(dryRun ? "would delete {deleted}; keeping {keeping}" : "deleted {deleted}; keeping {keeping}", {
+      deleted,
+      keeping,
+    });
     if (!names.length && !dryRun) return [];
     const data = {
       prunedAt: new Date().toISOString(),
@@ -300,7 +303,11 @@ export function methods(run: RunTool = runTool) {
           const { revision, packages } = z.object({ revision: z.string(), packages: z.array(z.string()) }).parse(
             await ask(ctx, folder, "fetch", { size: model, revision: weightsRevision }, setupMinutes),
           );
-          ctx.logger.info(`MuScriptor ${version} is ready, with the ${model} weights ${revision.slice(0, 8)}`);
+          ctx.logger.info("MuScriptor {version} is ready, with the {model} weights {revision}", {
+            version,
+            model,
+            revision,
+          });
           const now = {
             version,
             packagesBefore,
@@ -316,7 +323,7 @@ export function methods(run: RunTool = runTool) {
     },
     transcribe: {
       description:
-        "Transcribe a recording to MIDI, every instrument; does nothing if that is done with the same settings",
+        "Transcribe a recording to MIDI, every instrument; does nothing if that is done with the same settings. All settings but the last four can be given for this run",
       kind: "action" as const,
       arguments: TranscribeArgs,
       execute: async (args: TranscribeArgs, ctx: Ctx) => {
@@ -355,6 +362,7 @@ export function methods(run: RunTool = runTool) {
         );
         const fresh = !notes;
         if (!notes) {
+          ctx.logger.info("listening to {audio} with MuScriptor {version}, {model}", { audio, version, model });
           const makeRoom = async () => {
             if (g.keepPrevious !== "off" || !usual) return;
             handles.push(...await pruned(ctx, g, false, await clear(ctx, g, { dryRun: false, unfinished: false })));
@@ -418,7 +426,9 @@ export function methods(run: RunTool = runTool) {
           !fresh && before && midi && await sha256(midi) === record.midiSha256 &&
           same({ ...before, transcribedAt: "", audio: "" }, { ...record, transcribedAt: "", audio: "" })
         ) {
-          ctx.logger.info(`${args.name} is already transcribed from this audio with these settings: nothing to do`);
+          ctx.logger.info("{name} is already transcribed from this audio with these settings: nothing to do", {
+            name: args.name,
+          });
           return { dataHandles: [] };
         }
         handles.push(
@@ -427,15 +437,17 @@ export function methods(run: RunTool = runTool) {
         handles.push(
           await ctx.writeResource("transcription", `transcription-${args.name}`, TranscriptionSchema.parse(record)),
         );
-        ctx.logger.info(
-          `${args.name}: ${kept} notes in ${
-            parts.filter((p) => p.notes).length
-          } parts, ${record.dropped} short ones left out`,
-        );
+        ctx.logger.info("{name}: {kept} notes in {parts} parts, {dropped} short ones left out", {
+          name: args.name,
+          kept,
+          parts: parts.filter((p) => p.notes).length,
+          dropped: record.dropped,
+        });
         if (record.cutShort) {
-          ctx.logger.warn(
-            `${args.name}: the model gave up on ${record.cutShort} pieces of 5 s: notes are missing there`,
-          );
+          ctx.logger.warn("{name}: the model gave up on {cutShort} pieces of 5 s: notes are missing there", {
+            name: args.name,
+            cutShort: record.cutShort,
+          });
         }
 
         if (fresh && g.keepPrevious !== "on" && usual) {
@@ -447,7 +459,9 @@ export function methods(run: RunTool = runTool) {
             handles.push(...await pruned(ctx, g, false, { ...gone, weights }));
           } catch (e) {
             // The transcription is good and saved. The next one tries this again.
-            ctx.logger.warn(`could not delete the previous version: ${e instanceof Error ? e.message : e}`);
+            ctx.logger.warn("could not delete the previous version: {error}", {
+              error: e instanceof Error ? e.message : String(e),
+            });
           }
         }
         return { dataHandles: handles };
@@ -494,12 +508,15 @@ export function methods(run: RunTool = runTool) {
             await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `${spec}-${name}`);
           }
         }
-        ctx.logger.info(`forgot ${names.join(", ") || "nothing"}`);
+        ctx.logger.info("forgot {names}", { names: names.join(", ") || "nothing" });
         return { dataHandles: [] };
       },
     },
   };
 }
+
+// Named one by one below, because the registry's page is read from this text.
+const METHODS = methods();
 
 /** The behavior type swamp loads. */
 export const behavior = {
@@ -541,5 +558,10 @@ export const behavior = {
       garbageCollection: 2,
     },
   },
-  methods: methods(),
+  methods: {
+    install: METHODS.install,
+    transcribe: METHODS.transcribe,
+    prune: METHODS.prune,
+    forget: METHODS.forget,
+  },
 };

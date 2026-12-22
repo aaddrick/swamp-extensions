@@ -68,7 +68,7 @@ async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<stri
     definition: { name: "muscriptor" },
     modelType: {},
     modelId: "me",
-    logger: { info: () => {}, warn: (m) => warned.push(m) },
+    logger: { info: () => {}, warn: (m, values) => warned.push(m + JSON.stringify(values)) },
     readResource: (n) => Promise.resolve(structuredClone(records.get(n)) ?? null),
     readModelData: (b) =>
       Promise.resolve(b === "recordings" ? [{ name: "file-x", attributes: {}, modelType: "t", modelId: "r" }] : []),
