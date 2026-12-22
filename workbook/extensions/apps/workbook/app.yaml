@@ -1,0 +1,14 @@
+# The page as every repo gets it. install.ts writes a copy per repo, with that repo's
+# title, behavior and files: the menu shows only the title and the name.
+name: "@aaddrick/workbook"
+title: "Workbook"
+entry: dist/index.html
+bridge: 1
+platform: "1.14"
+capabilities: [data:read, files:read]
+files: ["docs/**/*.md", "CLAUDE.md", "AGENTS.md", "README.md"]
+run: []
+methods:
+  - behavior: workbook
+    type: "@aaddrick/workbook"
+    methods: [add, edit, move, done, reopen, handover, box, view]

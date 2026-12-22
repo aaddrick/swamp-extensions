@@ -1,0 +1,4 @@
+.swamp/
+.swamp-sources.yaml
+node_modules/
+.swamp-platform/

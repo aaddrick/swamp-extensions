@@ -1,0 +1,18 @@
+manifestVersion: 1
+name: "@aaddrick/workbook"
+version: "2026.12.22.1"
+license: MIT
+description: >-
+  A project's workbook as swamp records: an ordered task list, a handover and a flowchart, with an
+  app that shows them in tabs next to the repo's own md files. Agents change it with short commands,
+  people on the page; what the page shows is itself a record.
+repository: https://github.com/aaddrick/swamp-extensions
+additionalFiles:
+  - README.md
+  - LICENSE
+behaviors:
+  - workbook.ts
+reports:
+  - workbook.ts
+apps:
+  - workbook
