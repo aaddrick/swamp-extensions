@@ -1,0 +1,22 @@
+manifestVersion: 1
+name: "@aaddrick/muscriptor"
+version: "2026.12.22.1"
+license: MIT
+description: >-
+  Turn a recording into MIDI on this machine with MuScriptor (Kyutai and Mirelo): every
+  instrument, a named track each. uv makes the Python environment on first use, from a pinned
+  version; MuScriptor's own settings can be set on the behavior or for one run. Transcribing is
+  offline. The model's weights are CC BY-NC 4.0 and need a Hugging Face account.
+repository: https://github.com/aaddrick/swamp-extensions
+platforms:
+  - linux-x86_64
+labels:
+  - audio
+  - music
+  - midi
+  - transcription
+additionalFiles:
+  - README.md
+  - LICENSE
+behaviors:
+  - muscriptor.ts

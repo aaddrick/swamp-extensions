@@ -1,0 +1,222 @@
+// Without uv or the model: `run` is a stand-in that makes the folders and answers as the script does.
+import { assert, assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
+import { parseMidi } from "npm:midi-file@1.2.4";
+import { folderName } from "./_lib/environment.ts";
+import { toMidi } from "./_lib/midi.ts";
+import { type RunTool, runTool } from "./_lib/process.ts";
+import { type Ctx, GlobalArgs, methods, TranscribeArgs } from "./muscriptor.ts";
+
+const REV = "a".repeat(40), OLD = "b".repeat(40);
+const said = {
+  revision: REV,
+  device: "cuda",
+  loadSec: 1,
+  transcribeSec: 2,
+  peakGpuMb: 3,
+  programs: { acoustic_piano: 0, voice: 52, violin: 40 },
+  notes: [[60, 0.5, 1, "voice"], [64, 1, 1.06, "voice"], [65, 1.2, 1.259, "voice"], [48, 0.5, 2, "acoustic_piano"], [
+    50,
+    1,
+    1.001,
+    "violin",
+  ]],
+  drums: [[36, 0.5]],
+};
+const weights = [
+  { model: "medium", revision: REV, bytes: 1, main: true },
+  { model: "medium", revision: OLD, bytes: 1, main: false },
+  { model: "small", revision: "c".repeat(40), bytes: 1, main: true },
+];
+
+async function setup(globalArgs: Record<string, unknown> = {}, fail: Record<string, string> = {}) {
+  const root = await Deno.makeTempDir(), asked: [string, Record<string, unknown>][] = [], uv: string[][] = [];
+  await Deno.writeTextFile(`${root}/a.wav`, "RIFF");
+  const no = (stderr: string) => Promise.resolve({ success: false, stdout: "", stderr, timedOut: false });
+  const run: RunTool = async (command, args, opt) => {
+    if (command === "uv") {
+      uv.push(args);
+      if (fail[args[0]]) return no(fail[args[0]]);
+      if (!args.includes("--no-cache")) await Deno.mkdir(opt.env!.UV_CACHE_DIR, { recursive: true });
+      if (args[0] === "venv") {
+        if (await Deno.stat(args.at(-1)!).catch(() => null)) return no("A directory already exists");
+        await Deno.mkdir(`${args.at(-1)}/bin`, { recursive: true });
+        await Deno.writeTextFile(`${args.at(-1)}/bin/python`, "");
+      }
+    } else {
+      const [, , what, given, out] = args;
+      asked.push([what, JSON.parse(given)]);
+      if (fail[what]) return no(fail[what]);
+      await Deno.stat(command); // the environment is there
+      const answer = { transcribe: said, weights, delete: [], fetch: { revision: REV } }[what];
+      await Deno.writeTextFile(out, JSON.stringify(answer));
+    }
+    return { success: true, stdout: "", stderr: "", timedOut: false };
+  };
+  const files = new Map<string, Uint8Array>(), records = new Map<string, Record<string, unknown>>();
+  const ctx: Ctx = {
+    globalArgs: GlobalArgs.parse({ environments: `${root}/env`, ...globalArgs }),
+    signal: new AbortController().signal,
+    definition: { name: "muscriptor" },
+    modelType: {},
+    modelId: "me",
+    logger: { info: () => {} },
+    readResource: (n) => Promise.resolve(structuredClone(records.get(n)) ?? null),
+    readModelData: (b) =>
+      Promise.resolve(b === "recordings" ? [{ name: "file-x", attributes: {}, modelType: "t", modelId: "r" }] : []),
+    writeResource: (_, name, data) => (records.set(name, data), Promise.resolve({ name })),
+    createFileWriter: (_, name) => ({ writeAll: (b) => (files.set(name, b), Promise.resolve({ name })) }),
+    dataRepository: {
+      getContent: (_, id, name) =>
+        Promise.resolve(id === "r" ? new TextEncoder().encode("RIFF") : files.get(name) ?? null),
+      delete: (_, __, name) => (files.delete(name), records.delete(name), Promise.resolve()),
+    },
+  };
+  const m = methods(run);
+  return {
+    root,
+    ctx,
+    asked,
+    uv,
+    files,
+    records,
+    m,
+    transcribe: async (more: Record<string, unknown> = {}) =>
+      (await m.transcribe.execute(TranscribeArgs.parse({ name: "s", path: `${root}/a.wav`, ...more }), ctx)).dataHandles
+        .map((h) => h.name),
+    folders: async () => (await Array.fromAsync(Deno.readDir(`${root}/env`))).map((e) => e.name).sort(),
+    heardTimes: () => asked.filter(([w]) => w === "transcribe").length,
+    [Symbol.asyncDispose]: () => Deno.remove(root, { recursive: true }),
+  };
+}
+
+Deno.test("MIDI: a named track per instrument, short notes left out, drums on channel 10", () => {
+  const { tracks } = parseMidi(toMidi(said as never, 60).bytes);
+  const on = (t: typeof tracks[0]) => t.filter((e) => e.type === "noteOn").map((e) => [e.channel, e.noteNumber]);
+  assertEquals(tracks.slice(1).map(on), [[[0, 48]], [[1, 60], [1, 64]], [[9, 36]]]); // 60 ms stays, 59 goes
+});
+
+Deno.test("transcribe: makes the environment once, listens, and does nothing the second time", async () => {
+  await using t = await setup();
+  assertEquals(await t.transcribe(), ["notes-s", "midi-s", "transcription-s"]);
+  assertEquals(await t.folders(), ["muscriptor-0.4.0_20261220055114Z"]);
+  assertEquals(t.uv[1].slice(-3), ["--exclude-newer", "2026-12-20T05:51:14Z", "muscriptor==0.4.0"]);
+  assertEquals((t.records.get("transcription-s")!.used as { weightsRevision: string }).weightsRevision, REV);
+  assertEquals(await t.transcribe(), []);
+  assertEquals([t.uv.length, t.heardTimes()], [2, 1]);
+  assertEquals((await t.transcribe({ again: true })).length, 3);
+  assertEquals(t.heardTimes(), 2);
+});
+
+Deno.test("transcribe: settings for one run reach the model; another limit for short notes doesn't need it", async () => {
+  await using t = await setup();
+  await t.transcribe({ instruments: ["voice"], beamSize: 2, temperature: 0.5 });
+  const { audio: _, ...given } = t.asked[0][1];
+  assertEquals(given, {
+    model: "medium",
+    revision: null,
+    device: "auto",
+    instruments: ["voice"],
+    beamSize: 2,
+    cfgCoef: 1,
+    temperature: 0.5,
+    batchSize: 1,
+  });
+  assertEquals(await t.transcribe({ instruments: ["voice"], beamSize: 2, temperature: 0.5, minNoteMs: 0 }), [
+    "midi-s",
+    "transcription-s",
+  ]);
+  assertEquals([t.heardTimes(), t.records.get("transcription-s")!.dropped], [1, 0]);
+  await t.transcribe(); // other settings: heard again
+  assertEquals(t.heardTimes(), 2);
+});
+
+Deno.test("transcribe: takes a file another behavior stored, and only one source", async () => {
+  await using t = await setup();
+  await t.transcribe({ path: undefined, data: { behavior: "recordings", name: "file-x" } });
+  assertEquals(t.records.get("transcription-s")!.audio, "recordings:file-x");
+  await assertRejects(
+    () => t.transcribe({ path: undefined, data: { behavior: "recordings", name: "gone" } }),
+    Error,
+    "has no file gone",
+  );
+  assert(!TranscribeArgs.safeParse({ name: "s" }).success);
+  assert(!TranscribeArgs.safeParse({ name: "s", path: "/a", data: { behavior: "b", name: "n" } }).success);
+});
+
+Deno.test("a new version: the old environment stays by default", async () => {
+  await using t = await setup();
+  await t.transcribe();
+  t.ctx.globalArgs.version = "0.5.0";
+  await t.transcribe();
+  assertEquals((await t.folders()).length, 2);
+  assertEquals(t.heardTimes(), 2);
+});
+
+Deno.test("keepPrevious false: the old environment and revision go, after success only, and not for a one-off", async () => {
+  await using t = await setup();
+  await t.transcribe();
+  await Deno.mkdir(`${t.root}/env/mine`);
+  Object.assign(t.ctx.globalArgs, { keepPrevious: false });
+  await t.transcribe({ version: "0.3.0" });
+  assertEquals((await t.folders()).length, 3);
+  t.ctx.globalArgs.version = "0.5.0";
+  await t.transcribe();
+  assertEquals(await t.folders(), ["mine", folderName({ version: "0.5.0", packagesBefore: "2026-12-20T05:51:14Z" })]);
+  assertEquals(t.asked.at(-1), ["delete", { revisions: [OLD] }]); // not the small weights
+
+  await using u = await setup({ keepPrevious: false }, { transcribe: "CUDA out of memory" });
+  await Deno.mkdir(`${u.root}/env/muscriptor-0.3.0_20260101000000Z`, { recursive: true });
+  await assertRejects(() => u.transcribe(), Error, "CUDA out of memory");
+  assertEquals((await u.folders()).length, 2);
+  assertEquals(u.files.size, 0);
+});
+
+Deno.test("prune: only says what would go, then deletes it; weights when asked", async () => {
+  await using t = await setup();
+  await t.transcribe();
+  for (const d of ["muscriptor-0.3.0_20260101000000Z", "muscriptor-0.4.0_20261220055114Z.0a-1.part", "other"]) {
+    await Deno.mkdir(`${t.root}/env/${d}`);
+  }
+  await t.m.prune.execute({ dryRun: true, weights: true }, t.ctx);
+  assertEquals((await t.folders()).length, 4);
+  assertEquals((t.records.get("pruned")!.weights as unknown[]).length, 2);
+  await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
+  assertEquals(await t.folders(), ["muscriptor-0.4.0_20261220055114Z", "other"]);
+  assert(!t.asked.some(([w]) => w === "delete"));
+  t.ctx.globalArgs.model = "large"; // not downloaded: the ones there may be all there is
+  await assertRejects(() => t.m.prune.execute({ dryRun: false, weights: true }, t.ctx), Error, "none are deleted");
+});
+
+Deno.test("a set-up that fails leaves nothing", async () => {
+  await using t = await setup({}, { pip: "no network" });
+  await assertRejects(() => t.transcribe(), Error, "could not make MuScriptor's environment: no network");
+  assertEquals(await t.folders(), []);
+});
+
+Deno.test("forget: notes, MIDI and record go; a name that isn't there is fine", async () => {
+  await using t = await setup();
+  await t.transcribe();
+  await t.m.forget.execute({ names: ["s", "gone"] }, t.ctx);
+  assertEquals([t.files.size, t.records.size], [0, 0]);
+});
+
+Deno.test("a version is exact", () => {
+  assert(!GlobalArgs.safeParse({ version: "latest" }).success);
+  assert(!GlobalArgs.safeParse({ version: "../0.4.0" }).success);
+});
+
+Deno.test("(real processes) a tool is stopped with what it started, on a timeout or a cancelled run", async () => {
+  const stop = new AbortController(), pid = await Deno.makeTempFile();
+  const sh = (script: string, timeoutMs: number) =>
+    runTool("bash", ["-c", script], { signal: stop.signal, timeoutMs, input: "in" });
+  assertEquals((await sh("cat", 5000)).stdout, "in");
+  assertStringIncludes((await sh("echo bad >&2; exit 3", 5000)).stderr, "bad");
+  assert((await sh(`sleep 60 & echo $! > ${pid}; wait`, 300)).timedOut);
+  assert(
+    !(await new Deno.Command("kill", { args: ["-0", (await Deno.readTextFile(pid)).trim()], stderr: "null" }).output())
+      .success,
+  );
+  setTimeout(() => stop.abort(), 200);
+  await assertRejects(() => sh("sleep 60", 60_000), Error, "cancelled");
+  await Deno.remove(pid);
+});

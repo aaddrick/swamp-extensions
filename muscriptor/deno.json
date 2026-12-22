@@ -1,0 +1,6 @@
+{
+  "fmt": { "lineWidth": 120, "exclude": ["CLAUDE.md"] },
+  "lint": { "rules": { "tags": ["recommended"] } },
+  "tasks": { "test": "deno test -A extensions" },
+  "exclude": [".swamp/", ".claude/"]
+}

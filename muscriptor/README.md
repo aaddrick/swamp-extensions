@@ -1,0 +1,87 @@
+# @aaddrick/muscriptor
+
+A recording as MIDI, on this machine, with [MuScriptor](https://github.com/muscriptor/muscriptor) by Kyutai and Mirelo:
+the whole mix, a named track for each instrument.
+
+It needs [`uv`](https://docs.astral.sh/uv/) and, to be quick, an NVIDIA GPU (`medium` uses about 2.4 GB of its memory).
+Tried on Linux only. MuScriptor's code is MIT; **its weights are CC BY-NC 4.0, not for commercial use**.
+
+## Start
+
+Accept the licence at [MuScriptor/muscriptor-medium](https://huggingface.co/MuScriptor/muscriptor-medium), then:
+
+```bash
+uvx hf auth login
+swamp behavior create @aaddrick/muscriptor muscriptor
+swamp behavior run muscriptor install       # the Python environment (about 6 GB) and the weights (1.2 GB)
+swamp behavior run muscriptor transcribe --input name=my-song --input path=/music/my-song.wav
+```
+
+From another behavior: `context.runModel({ definition: "muscriptor", method: "transcribe", arguments: { name, data: { behavior: "recordings", name: "file-my-song" } } })`.
+
+## What it writes
+
+| Data | |
+|---|---|
+| `midi-<name>` | A track per instrument, without notes shorter than `minNoteMs`. The model hears no loudness and no tempo: every note is as loud, and 120 bpm is only the clock |
+| `notes-<name>` | All the model heard, as JSON |
+| `transcription-<name>` | The audio's SHA-256, the version, weights revision and settings, and the notes kept and dropped per instrument |
+
+The same audio with the same settings isn't heard twice (`again` does it anyway). Changing only `minNoteMs` makes the
+MIDI again without the model. MuScriptor's own correction of a lag of up to 25 ms isn't used.
+
+## Settings
+
+On the behavior, as global arguments. All but the last four can also be given to `transcribe`, for that run only:
+`--input model=large`, `--input 'instruments:json=["voice"]'`.
+
+| Setting | Default | |
+|---|---|---|
+| `version` | `0.4.0` | MuScriptor's, exact |
+| `packagesBefore` | `2026-12-20T05:51:14Z` | Its dependencies are the newest from before then |
+| `model` | `medium` | `small`, `medium`, `large` |
+| `weightsRevision` | `null` | A commit on Hugging Face; `null` is the one downloaded last |
+| `device` | `auto` | `cuda`, `mps`, `cpu` |
+| `instruments` | all | Only these can be heard. A wrong name gives the list of names |
+| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's | `batchSize` over 1 breaks notes held from one 5 s piece to the next |
+| `minNoteMs` | 60 | |
+| `keepPrevious` | `true` | See below |
+| `limitMinutes` | 20 | The model is stopped after this |
+| `setupMinutes` | 30 | |
+| `environments` | `~/.cache/swamp-muscriptor` | |
+| `uv` | `uv` | |
+
+A setting can come from an environment variable, in the behavior's YAML. Under `swamp serve` that is the service's
+environment, not your shell's:
+
+```yaml
+globalArguments:
+  device: '${{ has(env.MUSCRIPTOR_DEVICE) ? env.MUSCRIPTOR_DEVICE : "auto" }}'
+```
+
+## Another version
+
+Set `version`, and `packagesBefore` to a moment after its release. The next `transcribe` makes a new environment beside
+the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again.
+
+With `keepPrevious: false`, a transcription that succeeds then deletes the other environments in the folder, and other
+revisions of the same weights. A run with its own `version`, `packagesBefore`, `model` or `weightsRevision` deletes
+nothing. By hand:
+
+```bash
+swamp behavior run muscriptor prune                                    # only says what would go
+swamp behavior run muscriptor prune --input dryRun:json=false --input weights:json=true
+```
+
+`weights` also deletes the other sizes. Hugging Face's cache is shared: another program may use them. An environment
+comes back by itself, weights only by `install`.
+
+## Good to know
+
+- Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
+- If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes.
+- `forget {names}` deletes transcriptions.
+
+## Tests
+
+`deno task test`: without uv, the network or the model.

@@ -1,0 +1,104 @@
+/**
+ * The Python side. MuScriptor is a PyTorch package, so the calls into it are Python; everything else is TypeScript.
+ * Given to the environment's own Python on stdin, so the extension ships no Python file.
+ *
+ * Arguments: what to do, its settings as JSON, and the file to write the answer to, as JSON.
+ */
+export const SCRIPT = String.raw`
+import json, os, sys, threading, time
+
+what, given, out = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+if what != "fetch":
+    os.environ["HF_HUB_OFFLINE"] = "1"  # before the library is loaded: only fetch goes online
+
+
+def end_with(parent):
+    """Stop when swamp is gone: killed, it can't stop us, and we would keep the GPU."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(1)
+
+
+threading.Thread(target=end_with, args=(os.getppid(),), daemon=True).start()
+
+FILES = ["model.safetensors", "config.json"]
+
+
+def repo(size):
+    return "MuScriptor/muscriptor-" + size
+
+
+def fetch(size, revision):
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
+    try:
+        path = snapshot_download(repo(size), revision=revision, allow_patterns=FILES)
+    except (GatedRepoError, RepositoryNotFoundError, HfHubHTTPError) as e:
+        if getattr(e.response, "status_code", None) not in (401, 403, 404):
+            raise
+        sys.exit("Hugging Face refused %s. Accept its licence at https://huggingface.co/%s, sign in on this "
+                 "machine with 'uvx hf auth login', then run install again" % (repo(size), repo(size)))
+    return {"revision": os.path.basename(path)}
+
+
+def weights():
+    """The MuScriptor weights in Hugging Face's cache."""
+    from huggingface_hub import scan_cache_dir
+    from huggingface_hub.errors import CacheNotFound
+    try:
+        repos = scan_cache_dir().repos
+    except CacheNotFound:
+        return []
+    return [{"model": r.repo_id.removeprefix(repo("")), "revision": v.commit_hash, "bytes": v.size_on_disk, "main": "main" in v.refs}
+            for r in repos if r.repo_id.startswith(repo("")) for v in r.revisions]
+
+
+def delete(revisions):
+    from huggingface_hub import scan_cache_dir
+    scan_cache_dir().delete_revisions(*revisions).execute()
+    return weights()
+
+
+def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, temperature, batchSize):
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    try:
+        path = hf_hub_download(repo(model), FILES[0], revision=revision)
+    except LocalEntryNotFoundError:
+        sys.exit("the weights of MuScriptor %s%s aren't on this machine: run install first"
+                 % (model, " at revision " + revision if revision else ""))
+    import torch
+    from muscriptor import NoteEndEvent, NoteStartEvent, TranscriptionModel
+    began = time.monotonic()
+    loaded = TranscriptionModel.load_model(path, device=None if device == "auto" else device)
+    ready = time.monotonic()
+    raw, held = [], {}
+    for ev in loaded.transcribe(
+        audio, instruments=instruments or None, beam_size=beamSize, cfg_coef=cfgCoef, batch_size=batchSize,
+        # Batches can't carry held notes from one piece of the audio to the next.
+        prelude_forcing=batchSize == 1,
+        use_sampling=temperature is not None, temperature=1.0 if temperature is None else temperature,
+    ):
+        if isinstance(ev, NoteStartEvent):
+            held[ev.index] = ev
+        elif isinstance(ev, NoteEndEvent):
+            on = held.pop(ev.start_event_index, None)
+            if on is not None:
+                raw.append((on.pitch, on.start_time, ev.end_time, on.instrument))
+    raw.sort(key=lambda n: (n[1], n[0], n[3]))
+    used = loaded._device.type
+    return {
+        "revision": os.path.basename(os.path.dirname(path)), "device": used,
+        "loadSec": round(ready - began, 1), "transcribeSec": round(time.monotonic() - ready, 1),
+        "peakGpuMb": round(torch.cuda.max_memory_reserved() / 2**20) if used == "cuda" else None,
+        "programs": {i: loaded._program_for_instrument(i) for i in sorted({n[3] for n in raw} - {"drums"})},
+        "notes": [[p, round(s, 4), round(e, 4), i] for p, s, e, i in raw if i != "drums"],
+        "drums": [[p, round(s, 4)] for p, s, _, i in raw if i == "drums"],
+    }
+
+
+answer = {"fetch": fetch, "weights": weights, "delete": delete, "transcribe": transcribe}[what](**given)
+with open(out, "w") as f:
+    json.dump(answer, f)
+`;
