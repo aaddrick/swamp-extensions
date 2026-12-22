@@ -1,4 +1,4 @@
-# The page as every repo gets it. install.ts writes a copy per repo, with that repo's
+# The page as every repo gets it. `workbook install` writes a copy per repo, with that repo's
 # title, behavior and files: the menu shows only the title and the name.
 name: "@aaddrick/workbook"
 title: "Workbook"

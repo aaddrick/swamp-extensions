@@ -1,7 +1,7 @@
-import { assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
+import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "jsr:@std/assert@1";
 import { page } from "../reports/workbook.ts";
 import type * as Page from "../../page/src/data.ts";
-import { behavior, type Box, type C, type Task, type View } from "./workbook.ts";
+import { behavior, withGuide, type Box, type C, type Task, type View } from "./workbook.ts";
 
 // deno-lint-ignore no-explicit-any
 type Any = any;
@@ -11,7 +11,7 @@ type Same<A, B> = [keyof A] extends [keyof B] ? [keyof B] extends [keyof A] ? B 
 const _same: [Same<Page.Task, Task>, Same<Page.Box, Box>, Same<Page.View, View>] = [true, true, true];
 
 /** Records in memory, each checked against its schema as it is written. */
-function context() {
+function context(repoDir = "") {
   const own: Any = {};
   const ctx: C = {
     definition: { name: "workbook" }, modelType: "type", modelId: "id",
@@ -22,6 +22,9 @@ function context() {
       (own[spec] ??= {})[name] = structuredClone(value);
       return Promise.resolve({ name });
     },
+    repoDir,
+    extensionFile: (path) => new URL(`../../${path}`, import.meta.url).pathname,
+    logger: { info: () => {} },
     dataRepository: { delete: (_t, _i, name) => { for (const s of Object.values(own) as Any[]) delete s[name]; return Promise.resolve(); } },
   };
   const run = (method: string, args: Any = {}) =>
@@ -165,4 +168,39 @@ Deno.test("restore brings back every record as it was", async () => {
   const of = (s: string) => Object.values(p.own[s]);
   await q.run("restore", { sections: of("section"), tasks: of("task"), boxes: of("box"), views: of("view"), handover: p.own.handover.handover });
   assertEquals(q.own, p.own);
+});
+
+Deno.test("the CLAUDE.md block is added once, replaced after that, and leaves the rest alone", () => {
+  const block = (x: string) => `<!-- BEGIN workbook: ${x} -->\n${x}\n<!-- END workbook -->`;
+  const one = withGuide("# Mine\n", block("a"));
+  assertEquals(one, `# Mine\n\n${block("a")}\n`);
+  assertEquals(withGuide(one + "\n## After\n", block("b")), `# Mine\n\n${block("b")}\n\n## After\n`);
+  assertEquals(withGuide("", block("a")), `${block("a")}\n`);
+  assertThrows(() => withGuide("<!-- END workbook -->", block("a")), Error, "lost its first or last line");
+});
+
+Deno.test({
+  name: "install writes the page and the block, and keeps what was chosen",
+  ignore: (await Deno.permissions.query({ name: "write" })).state !== "granted",
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "Acme shop " });
+    try {
+      const { own, run } = context(dir);
+      await Deno.writeTextFile(`${dir}/AGENTS.md`, "# Rules\n");
+      await assertRejects(() => run("install"), Error, "give a title the first time");
+      await run("install", { title: "Acme: \"tasks\"", name: "acme", files: ["docs/**/*.md"], server: "ws://127.0.0.1:9090" });
+      await run("install");
+      const yaml = await Deno.readTextFile(`${dir}/extensions/apps/acme-workbook/app.yaml`);
+      assertStringIncludes(yaml, 'title: "Acme: \\"tasks\\""');
+      assertStringIncludes(yaml, 'files: ["docs/**/*.md"]');
+      const doc = await Deno.readTextFile(`${dir}/AGENTS.md`);
+      assertEquals(doc.split("BEGIN workbook").length, 2);
+      assertStringIncludes(doc, "--server ws://127.0.0.1:9090");
+      assertStringIncludes(doc, "http://127.0.0.1:9090/apps/@aaddrick/acme-workbook");
+      assertEquals(own.installed.installed.name, "acme");
+      assertEquals((await Deno.stat(`${dir}/extensions/apps/acme-workbook/dist/assets/page.js`)).isFile, true);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  },
 });

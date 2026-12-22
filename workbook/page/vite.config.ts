@@ -5,5 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { swampApp } from "./.swamp-platform/app-sdk/vite.ts";
 
 export default defineConfig({
+  // Names without a hash: manifest.yaml and the behavior's `install` list these files.
+  build: { rollupOptions: { output: { entryFileNames: "assets/page.js", assetFileNames: "assets/page[extname]" } } },
   plugins: [react(), tailwindcss(), swampApp()],
 });

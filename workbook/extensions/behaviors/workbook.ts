@@ -18,6 +18,11 @@ export type C = {
   readResource(name: string): Promise<unknown>;
   writeResource(specName: string, name: string, data: Record<string, unknown>): Promise<Handle>;
   dataRepository: { delete(type: unknown, id: string, name: string): Promise<void> };
+  /** The repository's root folder. */
+  repoDir: string;
+  /** Where a file of this package is, pulled or loaded from a source. */
+  extensionFile(path: string): string;
+  logger: { info(message: string, ...args: unknown[]): void };
 };
 
 const Slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lowercase words joined by hyphens");
@@ -57,7 +62,9 @@ const BoxSchema = z.object({
   column: z.number().int().min(0),
   row: z.number().int().min(0),
   to: z.array(z.object({
-    id: Slug, label: z.string().default(""), back: z.boolean().default(false).describe("a way back, drawn dashed at the side"),
+    id: Slug,
+    label: z.string().default(""),
+    back: z.boolean().default(false).describe("a way back, drawn dashed at the side"),
   })).describe("the boxes it leads to"),
   changedAt: z.string(),
 });
@@ -83,7 +90,10 @@ const OpenSchema = z.object({
   sections: z.array(z.object({ id: Slug, title: z.string(), note: z.string() })).describe("every section, in order"),
   list: z.string().describe("the same tasks as plain lines, for reading in a terminal"),
   tasks: z.array(z.object({
-    id: Id, title: z.string(), section: Section, group: z.string(),
+    id: Id,
+    title: z.string(),
+    section: Section,
+    group: z.string(),
     blockedBy: z.array(Id).describe("unfinished tasks it comes after; empty means it can start"),
   })),
 });
@@ -133,7 +143,9 @@ const OneSection = SectionSchema.omit({ order: true }).partial().required({ id: 
   before: Slug.optional().describe("put it before this section; a new one goes last without it"),
 });
 const Setup = z.object({
-  folders: z.array(z.string()).default([]).describe("a tab for the md files of each of these folders, e.g. docs/decisions"),
+  folders: z.array(z.string()).default([]).describe(
+    "a tab for the md files of each of these folders, e.g. docs/decisions",
+  ),
   file: z.string().default("").describe("a tab for this file, e.g. CLAUDE.md"),
 });
 const Everything = z.object({
@@ -143,6 +155,74 @@ const Everything = z.object({
   views: z.array(ViewSchema),
   handover: HandoverSchema.nullable(),
 });
+const InstalledSchema = z.object({
+  name: Slug,
+  title: z.string().min(1).max(100),
+  files: z.array(z.string()),
+  server: z.string(),
+  page: z.string().describe("the page's address, or its path without a server"),
+  installedAt: z.string(),
+});
+const Install = z.object({
+  title: InstalledSchema.shape.title.optional().describe(
+    "what swamp's app menu shows, so name the project and what is in the workbook; needed the first time",
+  ),
+  name: Slug.optional().describe("the project's short name; its folder's name if left out"),
+  files: z.array(z.string()).optional().describe("which files the page may read, e.g. docs/**/*.md; none if left out"),
+  server: z.string().regex(/^(ws|http)s?:\/\/[^\s"'`]+$/).optional().describe(
+    "the address of the repo's swamp serve, if it has one",
+  ),
+});
+const PAGE = ["index.html", "assets/page.js", "assets/page.css"];
+const [BEGIN, END] = ["<!-- BEGIN workbook", "<!-- END workbook -->"];
+
+/** The page's app.yaml in a repo. A copy per repo, since swamp's menu shows only its title and name. */
+const appYaml = (w: z.infer<typeof InstalledSchema>, behavior: string) =>
+  `# Written by \`${behavior} install\`: run that again instead of editing this.
+name: ${JSON.stringify(`@aaddrick/${w.name}-workbook`)}
+title: ${JSON.stringify(w.title)}
+entry: dist/index.html
+bridge: 1
+platform: "1.14"
+capabilities: [${w.files.length ? "data:read, files:read" : "data:read"}]
+files: ${JSON.stringify(w.files)}
+run: []
+methods:
+  - behavior: ${JSON.stringify(behavior)}
+    type: "@aaddrick/workbook"
+    methods: [add, edit, move, done, reopen, handover, box, view]
+`;
+
+/** What a session has to know before it loads the skill. */
+const guide = (w: z.infer<typeof InstalledSchema>, behavior: string) =>
+  `${BEGIN}: written by \`${behavior} install\`, run that again instead of editing -->
+## Workbook
+
+This project's tasks, handover and flowchart are records of swamp behavior \`${behavior}\`, not files.
+
+- At the start of a session, read the open tasks and the handover:
+  \`swamp data query 'modelName == "${behavior}" && name == "open"' --select attributes.list\`
+  \`swamp data query 'modelName == "${behavior}" && name == "handover"' --select attributes.text\`
+- Change them with the commands in the \`workbook\` skill${
+    w.server && `, with \`--server ${w.server}\``
+  }. Keep them up to
+  date without being asked: tasks and flowchart as work is finished or changed, the handover at
+  the end of a session. No secrets in them.
+- People read and change the same records on the page: ${w.page}
+${END}`;
+
+/** The text with the block in place of an earlier one, or at the end. */
+export function withGuide(text: string, block: string): string {
+  const i = text.indexOf(BEGIN), j = text.indexOf(END);
+  if (i < 0 && j < 0) return `${text.trimEnd()}${text.trim() ? "\n\n" : ""}${block}\n`;
+  if (i < 0 || j < i) {
+    throw new Error(
+      "the workbook block has lost its first or last line: remove what is left of it and run install again",
+    );
+  }
+  return text.slice(0, i) + block + text.slice(j + END.length);
+}
+
 const BySlug = z.object({ id: Slug });
 
 const byOrder = (a: { order: number }, b: { order: number }) => a.order - b.order;
@@ -166,7 +246,8 @@ const all = async <T>(ctx: C, spec: string, schema: z.ZodType<T>) =>
 const read = async (ctx: C) =>
   (await ctx.readModelData(ctx.definition.name, "task")).map((r) => TaskSchema.parse(r.attributes));
 const readSections = async (ctx: C) => (await all(ctx, "section", SectionSchema)).sort(byOrder);
-const last = (tasks: Task[], section: string) => Math.max(0, ...tasks.filter((t) => t.section === section).map((t) => t.order));
+const last = (tasks: Task[], section: string) =>
+  Math.max(0, ...tasks.filter((t) => t.section === section).map((t) => t.order));
 function find(tasks: Task[], id: number): Task {
   const t = tasks.find((t) => t.id === id);
   if (!t) throw new Error(`there is no task ${id}`);
@@ -187,7 +268,9 @@ async function save(ctx: C, tasks: Task[], ids: number[], sections?: Section[]) 
   for (const id of ids) {
     const { section } = find(tasks, id);
     if (!sections.some((s) => s.id === section)) {
-      throw new Error(`there is no section ${section}; there are: ${sections.map((s) => s.id).join(", ") || "none, run setup first"}`);
+      throw new Error(
+        `there is no section ${section}; there are: ${sections.map((s) => s.id).join(", ") || "none, run setup first"}`,
+      );
     }
   }
   for (const id of ids) {
@@ -200,18 +283,27 @@ async function save(ctx: C, tasks: Task[], ids: number[], sections?: Section[]) 
   const dataHandles = [];
   for (const id of ids) dataHandles.push(await ctx.writeResource("task", `task-${id}`, find(tasks, id)));
   const place = (t: Task) => sections.findIndex((s) => s.id === t.section);
-  const open = tasks.filter((t) => !t.doneAt).sort((a, b) => place(a) - place(b) || a.order - b.order || a.id - b.id).map(({ id, title, section, group, after }) => ({
-    id, title, section, group, blockedBy: after.filter((a) => !find(tasks, a).doneAt),
-  }));
+  const open = tasks.filter((t) => !t.doneAt).sort((a, b) => place(a) - place(b) || a.order - b.order || a.id - b.id)
+    .map(({ id, title, section, group, after }) => ({
+      id,
+      title,
+      section,
+      group,
+      blockedBy: after.filter((a) => !find(tasks, a).doneAt),
+    }));
   const list = sections.flatMap((s) => {
     const lines = open.filter((t) => t.section === s.id).map((t) =>
       `${t.id}. ${t.title}${t.blockedBy.length ? ` (after ${t.blockedBy.join(", ")})` : ""}`
     );
     return lines.length ? [`${s.id}:`, ...lines, ""] : [];
   }).join("\n").trimEnd();
-  dataHandles.push(await ctx.writeResource("open", "open", {
-    sections: sections.map(({ id, title, note }) => ({ id, title, note })), list, tasks: open,
-  }));
+  dataHandles.push(
+    await ctx.writeResource("open", "open", {
+      sections: sections.map(({ id, title, note }) => ({ id, title, note })),
+      list,
+      tasks: open,
+    }),
+  );
   return { dataHandles };
 }
 
@@ -232,20 +324,38 @@ async function addAll(ctx: C, wanted: z.infer<typeof NewMany>["tasks"]) {
     const id = w.id ?? ++top;
     if (tasks.some((t) => t.id === id)) throw new Error(`there already is a task ${id}`);
     const section = w.section ?? sections[0]?.id ?? "";
-    tasks.push({ ...w, id, section, order: last(tasks, section) + 1, changedAt: new Date().toISOString(), doneAt: null });
+    tasks.push({
+      ...w,
+      id,
+      section,
+      order: last(tasks, section) + 1,
+      changedAt: new Date().toISOString(),
+      doneAt: null,
+    });
     ids.push(id);
   }
   return save(ctx, tasks, ids, sections);
 }
 
 async function fill(ctx: C, w: z.infer<typeof Everything>) {
-  for (const [spec, schema] of [["section", SectionSchema], ["task", TaskSchema], ["box", BoxSchema], ["view", ViewSchema]] as const) {
-    if ((await all<unknown>(ctx, spec, schema)).length) throw new Error(`this workbook isn't empty: it has records of ${spec}`);
+  for (
+    const [spec, schema] of [["section", SectionSchema], ["task", TaskSchema], ["box", BoxSchema], [
+      "view",
+      ViewSchema,
+    ]] as const
+  ) {
+    if ((await all<unknown>(ctx, spec, schema)).length) {
+      throw new Error(`this workbook isn't empty: it has records of ${spec}`);
+    }
   }
   if (await ctx.readResource("handover")) throw new Error("this workbook isn't empty: it has a handover");
-  for (const v of w.views) if (w.views.filter((o) => o.id === v.id).length > 1) throw new Error(`two tabs would be called ${v.id}`);
+  for (const v of w.views) {
+    if (w.views.filter((o) => o.id === v.id).length > 1) throw new Error(`two tabs would be called ${v.id}`);
+  }
   const ids = new Set(w.boxes.map((b) => b.id));
-  for (const b of w.boxes) for (const t of b.to) if (!ids.has(t.id)) throw new Error(`${b.id} leads to ${t.id}, which isn't there`);
+  for (const b of w.boxes) {
+    for (const t of b.to) if (!ids.has(t.id)) throw new Error(`${b.id} leads to ${t.id}, which isn't there`);
+  }
   // The tasks first: they are what can be refused.
   const { dataHandles } = await save(ctx, w.tasks, w.tasks.map((t) => t.id), [...w.sections].sort(byOrder));
   for (const s of w.sections) dataHandles.push(await ctx.writeResource("section", `section-${s.id}`, s));
@@ -263,16 +373,25 @@ async function setBoxes(ctx: C, wanted: z.infer<typeof OneBox>[]) {
     fresh(`box ${w.id}`, seen, was?.changedAt);
     if (!was && !w.title) throw new Error(`there is no box ${w.id}; a new one needs a title`);
     const b: Box = {
-      note: "", built: false, tasks: [], column: 0, to: [], title: "",
+      note: "",
+      built: false,
+      tasks: [],
+      column: 0,
+      to: [],
+      title: "",
       row: Math.max(-1, ...[...boxes.values()].map((o) => o.row)) + 1,
-      ...was, ...w,
-      text: changed(was?.text ?? "", w.text, oldText, newText), changedAt: new Date().toISOString(),
+      ...was,
+      ...w,
+      text: changed(was?.text ?? "", w.text, oldText, newText),
+      changedAt: new Date().toISOString(),
     };
     if (below) {
       const over = boxes.get(below);
       if (!over || below === b.id) throw new Error(`there is no other box ${below}`);
       const row = over.row + 1;
-      for (const o of boxes.values()) if (o.id !== b.id && o.row >= row) boxes.set(o.id, { ...o, row: o.row + 1 }), write.add(o.id);
+      for (const o of boxes.values()) {
+        if (o.id !== b.id && o.row >= row) boxes.set(o.id, { ...o, row: o.row + 1 }), write.add(o.id);
+      }
       Object.assign(b, { row, column: w.column ?? over.column });
     }
     boxes.set(b.id, b), write.add(b.id);
@@ -291,20 +410,109 @@ async function setBoxes(ctx: C, wanted: z.infer<typeof OneBox>[]) {
 
 export const behavior = {
   type: "@aaddrick/workbook",
-  version: "2026.12.22.1",
+  version: "2026.12.22.2",
+  upgrades: [{
+    toVersion: "2026.12.22.2",
+    description: "Adds install",
+    upgradeAttributes: (old: Record<string, unknown>) => old,
+  }],
   globalArguments: z.object({}),
   reports: ["@aaddrick/workbook"],
   resources: {
-    task: { description: "One task, open or finished (task-<id>)", schema: TaskSchema, lifetime: "infinite", garbageCollection: 50 },
-    handover: { description: "What the next session needs to know now", schema: HandoverSchema, lifetime: "infinite", garbageCollection: 50 },
-    section: { description: "One section of the task list (section-<id>)", schema: SectionSchema, lifetime: "infinite", garbageCollection: 50 },
-    box: { description: "One box of the flowchart (box-<id>)", schema: BoxSchema, lifetime: "infinite", garbageCollection: 50 },
-    view: { description: "One tab of the page (view-<id>)", schema: ViewSchema, lifetime: "infinite", garbageCollection: 50 },
-    open: { description: "The open tasks in order, without their text", schema: OpenSchema, lifetime: "infinite", garbageCollection: 3 },
+    task: {
+      description: "One task, open or finished (task-<id>)",
+      schema: TaskSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    handover: {
+      description: "What the next session needs to know now",
+      schema: HandoverSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    section: {
+      description: "One section of the task list (section-<id>)",
+      schema: SectionSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    box: {
+      description: "One box of the flowchart (box-<id>)",
+      schema: BoxSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    view: {
+      description: "One tab of the page (view-<id>)",
+      schema: ViewSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
+    },
+    installed: {
+      description: "How this repo's page and CLAUDE.md block were written",
+      schema: InstalledSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    open: {
+      description: "The open tasks in order, without their text",
+      schema: OpenSchema,
+      lifetime: "infinite",
+      garbageCollection: 3,
+    },
   },
   methods: {
+    install: {
+      description:
+        "Write this repo's copy of the page and the Workbook part of its CLAUDE.md (or AGENTS.md); again after an update, keeping what was chosen",
+      arguments: Install,
+      execute: async (args: z.infer<typeof Install>, ctx: C) => {
+        const was = await ctx.readResource("installed") as z.infer<typeof InstalledSchema> | null;
+        const folder = ctx.repoDir.replace(/[\\/]+$/, "").replace(/^.*[\\/]/, "");
+        const title = args.title ?? was?.title;
+        if (!title) {
+          throw new Error(
+            "give a title the first time: it is all swamp's app menu shows, so name the project and what is in it",
+          );
+        }
+        const name = Slug.parse(
+          args.name ?? was?.name ?? folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        );
+        const server = args.server ?? was?.server ?? "";
+        const w = {
+          name,
+          title,
+          server,
+          files: args.files ?? was?.files ?? [],
+          installedAt: new Date().toISOString(),
+          page: `${server.replace(/^ws/, "http").replace(/\/$/, "")}/apps/@aaddrick/${name}-workbook`,
+        };
+        const exists = (path: string) => Deno.stat(path).then(() => true, () => false);
+        const at = (path: string) => `${ctx.repoDir}/${path}`;
+        const doc = await exists(at("CLAUDE.md")) || !await exists(at("AGENTS.md")) ? "CLAUDE.md" : "AGENTS.md";
+        // Everything that can go wrong comes before the first write.
+        const text = withGuide(
+          await exists(at(doc)) ? await Deno.readTextFile(at(doc)) : "",
+          guide(w, ctx.definition.name),
+        );
+        const page = await Promise.all(PAGE.map((f) => Deno.readFile(ctx.extensionFile(`page/dist/${f}`))));
+        const app = at(`extensions/apps/${name}-workbook`);
+        await Deno.mkdir(`${app}/dist/assets`, { recursive: true });
+        for (const [i, f] of PAGE.entries()) await Deno.writeFile(`${app}/dist/${f}`, page[i]);
+        await Deno.writeTextFile(`${app}/app.yaml`, appYaml(w, ctx.definition.name));
+        await Deno.writeTextFile(at(doc), text);
+        ctx.logger.info(
+          `Written: extensions/apps/${name}-workbook and the Workbook part of ${doc}. The owner enables the page: swamp app approve @aaddrick/${name}-workbook${
+            server && ` --server ${server}`
+          }`,
+        );
+        return { dataHandles: [await ctx.writeResource("installed", "installed", w)] };
+      },
+    },
     setup: {
-      description: "Start an empty workbook: three sections, and tabs for tasks, flowchart, handover and the documents named",
+      description:
+        "Start an empty workbook: three sections, and tabs for tasks, flowchart, handover and the documents named",
       arguments: Setup,
       execute: (args: z.infer<typeof Setup>, ctx: C) => {
         const { folders, file } = Setup.parse(args);
@@ -314,10 +522,16 @@ export const behavior = {
         );
         const name = (path: string) => path.replace(/\/+$/, "").replace(/^.*\//, "").replace(/\.md$/, "");
         const slug = (path: string) => name(path).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        const titled = (path: string) => (name(path)[0] ?? "").toUpperCase() + name(path).slice(1).replace(/[-_]+/g, " ");
+        const titled = (path: string) =>
+          (name(path)[0] ?? "").toUpperCase() + name(path).slice(1).replace(/[-_]+/g, " ");
         const views = [
           tab({ id: "tasks", title: "Tasks", layout: "list" }),
-          tab({ id: "flowchart", title: "Flowchart", layout: "flow", text: "A solid box is built and proven. A dashed one isn't yet." }),
+          tab({
+            id: "flowchart",
+            title: "Flowchart",
+            layout: "flow",
+            text: "A solid box is built and proven. A dashed one isn't yet.",
+          }),
           tab({ id: "handover", title: "Handover", layout: "text", handover: true }),
           ...folders.map((folder) => tab({ id: slug(folder), title: titled(folder), layout: "files", folder })),
           ...(file ? [tab({ id: slug(file), title: titled(file), layout: "text", file })] : []),
@@ -328,7 +542,10 @@ export const behavior = {
             { id: "waiting", title: "Waiting on someone", note: "needs an answer or an action first", order: 2 },
             { id: "later", title: "Later", note: "only if needed", order: 3 },
           ],
-          tasks: [], boxes: [], views, handover: null,
+          tasks: [],
+          boxes: [],
+          views,
+          handover: null,
         });
       },
     },
@@ -344,10 +561,21 @@ export const behavior = {
         const sections = await readSections(ctx);
         const was = sections.find((s) => s.id === w.id);
         if (!was && !w.title) throw new Error(`there is no section ${w.id}; a new one needs a title`);
-        const s: Section = { title: "", note: "", order: Math.max(0, ...sections.map((o) => o.order)) + 1, ...was, ...w };
+        const s: Section = {
+          title: "",
+          note: "",
+          order: Math.max(0, ...sections.map((o) => o.order)) + 1,
+          ...was,
+          ...w,
+        };
         if (next) s.order = before(sections, s.id, next, "section");
         const handle = await ctx.writeResource("section", `section-${s.id}`, s);
-        const { dataHandles } = await save(ctx, await read(ctx), [], [...sections.filter((o) => o.id !== s.id), s].sort(byOrder));
+        const { dataHandles } = await save(
+          ctx,
+          await read(ctx),
+          [],
+          [...sections.filter((o) => o.id !== s.id), s].sort(byOrder),
+        );
         return { dataHandles: [handle, ...dataHandles] };
       },
     },
@@ -388,13 +616,17 @@ export const behavior = {
       description: "Move a task: just before another one, or to the end of a section",
       arguments: Move,
       execute: (args: z.infer<typeof Move>, ctx: C) => {
-        if ((args.before === undefined) === (args.section === undefined)) throw new Error("give before or section, one of them");
+        if ((args.before === undefined) === (args.section === undefined)) {
+          throw new Error("give before or section, one of them");
+        }
         if (args.before === args.id) throw new Error("a task can't go before itself");
         return change(ctx, args.id, (t, all) => {
           if (args.section) return { section: args.section, order: last(all, args.section) + 1 };
           const next = find(all, args.before!);
           if (next.doneAt) throw new Error(`task ${next.id} is finished`);
-          const lower = all.filter((o) => o !== t && o.section === next.section && o.order < next.order).map((o) => o.order);
+          const lower = all.filter((o) => o !== t && o.section === next.section && o.order < next.order).map((o) =>
+            o.order
+          );
           const prev = lower.length ? Math.max(...lower) : next.order - 2;
           return { section: next.section, group: next.group, order: (prev + next.order) / 2 };
         });
@@ -403,7 +635,8 @@ export const behavior = {
     done: {
       description: "Finish a task: it leaves the list, and tasks that waited for it can start",
       arguments: One,
-      execute: (args: z.infer<typeof One>, ctx: C) => change(ctx, args.id, () => ({ doneAt: new Date().toISOString() })),
+      execute: (args: z.infer<typeof One>, ctx: C) =>
+        change(ctx, args.id, () => ({ doneAt: new Date().toISOString() })),
     },
     reopen: {
       description: "Put a finished task back where it was",
@@ -443,7 +676,9 @@ export const behavior = {
         for (const b of boxes) {
           const to = b.to.filter((t) => t.id !== args.id);
           if (b.id !== args.id && to.length < b.to.length) {
-            dataHandles.push(await ctx.writeResource("box", `box-${b.id}`, { ...b, to, changedAt: new Date().toISOString() }));
+            dataHandles.push(
+              await ctx.writeResource("box", `box-${b.id}`, { ...b, to, changedAt: new Date().toISOString() }),
+            );
           }
         }
         await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `box-${args.id}`);
@@ -457,12 +692,21 @@ export const behavior = {
         const views = await all(ctx, "view", ViewSchema);
         const was = views.find((v) => v.id === w.id);
         fresh(`tab ${w.id}`, seen, was?.changedAt);
-        if (!was && !(w.title && w.layout)) throw new Error(`there is no tab ${w.id}; a new one needs a title and a layout`);
+        if (!was && !(w.title && w.layout)) {
+          throw new Error(`there is no tab ${w.id}; a new one needs a title and a layout`);
+        }
         const v: View = {
-          title: "", layout: "text", sections: [], handover: false, file: "", folder: "",
+          title: "",
+          layout: "text",
+          sections: [],
+          handover: false,
+          file: "",
+          folder: "",
           order: Math.max(0, ...views.map((o) => o.order)) + 1,
-          ...was, ...w,
-          text: changed(was?.text ?? "", w.text, oldText, newText), changedAt: new Date().toISOString(),
+          ...was,
+          ...w,
+          text: changed(was?.text ?? "", w.text, oldText, newText),
+          changedAt: new Date().toISOString(),
         };
         if (next) v.order = before(views, v.id, next, "tab");
         return { dataHandles: [await ctx.writeResource("view", `view-${v.id}`, v)] };
@@ -472,7 +716,9 @@ export const behavior = {
       description: "Take a tab off the page; what it showed stays",
       arguments: BySlug,
       execute: async (args: z.infer<typeof BySlug>, ctx: C) => {
-        if (!(await all(ctx, "view", ViewSchema)).some((v) => v.id === args.id)) throw new Error(`there is no tab ${args.id}`);
+        if (!(await all(ctx, "view", ViewSchema)).some((v) => v.id === args.id)) {
+          throw new Error(`there is no tab ${args.id}`);
+        }
         await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `view-${args.id}`);
         return { dataHandles: [] };
       },
