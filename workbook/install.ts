@@ -2,6 +2,7 @@
 // the page was rebuilt. The page is copied because swamp's app menu shows only the
 // title and name in app.yaml, and because each repo decides which files it may read.
 //   deno run -A <this folder>/install.ts --title "Acme shop: tasks, flowchart, decisions"
+//   (--files none for a page that reads no files)
 //     [--name acme-shop] [--files "docs/**/*.md,README.md"] [--server ws://127.0.0.1:9090] [--behavior workbook]
 import { parseArgs } from "jsr:@std/cli@1.0.24/parse-args";
 import { basename } from "jsr:@std/path@1.1.3";
@@ -29,7 +30,7 @@ const old = (key: string) => {
 };
 const title: string = args.title ?? old("title") ?? fail("--title is needed: it is all the app menu shows, so name the project and what is in it");
 if (title.length > 100) fail(`the title has ${title.length} characters; swamp allows 100`);
-const files: string[] = args.files?.split(",").map((f) => f.trim()).filter(Boolean) ?? old("files") ??
+const files: string[] = (args.files === "none" ? "" : args.files)?.split(",").map((f) => f.trim()).filter(Boolean) ?? old("files") ??
   ["docs/**/*.md", "CLAUDE.md", "AGENTS.md", "README.md"];
 const behavior: string = args.behavior ?? old("behavior") ?? "workbook";
 const skill = ".claude/skills/workbook/SKILL.md";
@@ -41,7 +42,7 @@ title: ${JSON.stringify(title)}
 entry: dist/index.html
 bridge: 1
 platform: "1.14"
-capabilities: [data:read, files:read]
+capabilities: [${files.length ? "data:read, files:read" : "data:read"}]
 files: ${JSON.stringify(files)}
 run: []
 methods:

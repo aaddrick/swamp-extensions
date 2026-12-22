@@ -26,7 +26,8 @@ If the repo has a running `swamp serve`, give all but the first `--server <addre
 `swamp serve reload` after the first. The page needs
 serve with its dashboard on (`--dashboard`). The title is all that swamp's app menu shows besides the name, so say
 which project it is and what is in it (100 characters at most). `--files` sets which files the page
-may read; by default `docs/**/*.md`, `CLAUDE.md`, `AGENTS.md` and `README.md`.
+may read; by default `docs/**/*.md`, `CLAUDE.md`, `AGENTS.md` and `README.md`. With `--files none` it reads none,
+and shows only records.
 
 `install.ts` run again updates the page and the skill and keeps what was chosen before.
 
