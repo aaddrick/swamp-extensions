@@ -2,11 +2,19 @@ manifestVersion: 1
 name: "@aaddrick/muscriptor"
 version: "2026.12.22.3"
 license: MIT
-description: >-
+description: |
   Turn a recording into MIDI on this machine with MuScriptor (Kyutai and Mirelo): every
-  instrument, a named track each. uv makes the Python environment on first use, from a pinned
-  version; MuScriptor's own settings can be set on the behavior or for one run. Transcribing is
-  offline. The model's weights are CC BY-NC 4.0 and need a Hugging Face account.
+  instrument, a named track each. Needs uv, which makes the Python environment on first use from a
+  pinned version; quick only with an NVIDIA GPU. MuScriptor's own settings can be set on the
+  behavior or for one run. Your audio never leaves the machine.
+
+  Before the first run: the weights are free but gated, and CC BY-NC 4.0 (not for commercial use).
+  1. Accept the licence on Hugging Face for each size you want, signed in there:
+     https://huggingface.co/MuScriptor/muscriptor-medium (the default),
+     https://huggingface.co/MuScriptor/muscriptor-small or
+     https://huggingface.co/MuScriptor/muscriptor-large
+  2. Sign in on this machine with the same account: uvx hf auth login
+  The weights then download by themselves (medium is 1.2 GB, the environment about 6 GB).
 repository: https://github.com/aaddrick/swamp-extensions
 platforms:
   - linux-x86_64

@@ -27,9 +27,11 @@ export const GlobalArgs = z.object({
   packagesBefore: z.string().datetime().describe(
     "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
   ).default("2026-12-20T05:51:14Z"),
-  model: z.enum(["small", "medium", "large"]).describe("Which weights").default("medium"),
+  model: z.enum(["small", "medium", "large"]).describe(
+    "Which weights. Each has a licence of its own to accept on huggingface.co/MuScriptor",
+  ).default("medium"),
   weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
-    "Commit of the weights on Hugging Face, for this model only; null is the one downloaded last",
+    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null is the one downloaded last",
   ).default(null),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).default("auto"),
   instruments: z.array(z.string().min(1)).describe(
@@ -94,9 +96,11 @@ export const TranscribeArgs = z.object({
   packagesBefore: z.string().datetime().describe(
     "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
   ).optional(),
-  model: z.enum(["small", "medium", "large"]).describe("Which weights").optional(),
+  model: z.enum(["small", "medium", "large"]).describe(
+    "Which weights. Each has a licence of its own to accept on huggingface.co/MuScriptor",
+  ).optional(),
   weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
-    "Commit of the weights on Hugging Face, for this model only; null is the one downloaded last",
+    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null is the one downloaded last",
   ).optional(),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).optional(),
   instruments: z.array(z.string().min(1)).describe(
@@ -333,7 +337,7 @@ export function methods(run: RunTool = runTool) {
   return {
     install: {
       description:
-        "Make MuScriptor's Python environment and download the weights; deletes nothing (needs `uvx hf auth login` once, and the licence accepted)",
+        "Make MuScriptor's Python environment and download the weights; deletes nothing . First accept the licence of the model on huggingface.co/MuScriptor, and sign in here with `uvx hf auth login`",
       kind: "action" as const,
       arguments: z.object({}),
       execute: async (_: unknown, ctx: Ctx) => {

@@ -8,7 +8,15 @@ Tried on Linux only. MuScriptor's code is MIT; **its weights are CC BY-NC 4.0, n
 
 ## Start
 
-Accept the licence at [MuScriptor/muscriptor-medium](https://huggingface.co/MuScriptor/muscriptor-medium), then:
+The weights are free, but gated: Hugging Face only gives them to an account that has accepted their licence.
+
+1. Make a [Hugging Face](https://huggingface.co/join) account, or sign in to yours.
+2. Accept the licence on the page of **each size you want**; one doesn't cover the others:
+   [medium](https://huggingface.co/MuScriptor/muscriptor-medium) (the default),
+   [small](https://huggingface.co/MuScriptor/muscriptor-small),
+   [large](https://huggingface.co/MuScriptor/muscriptor-large). Access is given at once.
+3. Sign in on this machine with the same account (the first command below). For a service or CI, set `HF_TOKEN` to a
+   read token in its environment instead.
 
 ```bash
 uvx hf auth login
@@ -36,22 +44,22 @@ MIDI again without the model. MuScriptor's own correction of a lag of up to 25 m
 On the behavior, as global arguments. All but the last four can also be given to `transcribe`, for that run only:
 `--input model=large`, `--input 'instruments:json=["voice"]'`.
 
-| Setting                                           | Default                     |                                                                                        |
-| ------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------- |
-| `version`                                         | `0.4.0`                     | MuScriptor's, exact                                                                    |
-| `packagesBefore`                                  | `2026-12-20T05:51:14Z`      | Its dependencies are the newest from before then                                       |
-| `model`                                           | `medium`                    | `small`, `medium`, `large`                                                             |
-| `weightsRevision`                                 | `null`                      | A commit on Hugging Face, of this `model` only; `null` is the one downloaded last      |
-| `device`                                          | `auto`                      | `cuda`, `mps`, `cpu`                                                                   |
-| `instruments`                                     | all                         | Only these can be heard. A wrong name gives the list of names                          |
-| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's                | `batchSize` over 1 breaks notes held from one 5 s piece to the next                    |
-| `minNoteMs`                                       | 60                          |                                                                                        |
-| `autoInstall`                                     | `true`                      | `transcribe` downloads a missing environment or missing weights; `false` stops instead |
-| `keepPrevious`                                    | `on`                        | `on`, `safe` or `off`: see below                                                       |
-| `limitMinutes`                                    | 20                          | The model is stopped after this                                                        |
-| `setupMinutes`                                    | 30                          |                                                                                        |
-| `environments`                                    | `~/.cache/swamp-muscriptor` |                                                                                        |
-| `uv`                                              | `uv`                        |                                                                                        |
+| Setting                                           | Default                     |                                                                                                                    |
+| ------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `version`                                         | `0.4.0`                     | MuScriptor's, exact                                                                                                |
+| `packagesBefore`                                  | `2026-12-20T05:51:14Z`      | Its dependencies are the newest from before then                                                                   |
+| `model`                                           | `medium`                    | `small`, `medium`, `large`                                                                                         |
+| `weightsRevision`                                 | `null`                      | A whole commit (40 characters) on Hugging Face, of this `model` only; `null` is the one downloaded last. See below |
+| `device`                                          | `auto`                      | `cuda`, `mps`, `cpu`                                                                                               |
+| `instruments`                                     | all                         | Only these can be heard. A wrong name gives the list of names                                                      |
+| `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's                | `batchSize` over 1 breaks notes held from one 5 s piece to the next                                                |
+| `minNoteMs`                                       | 60                          |                                                                                                                    |
+| `autoInstall`                                     | `true`                      | `transcribe` downloads a missing environment or missing weights; `false` stops instead                             |
+| `keepPrevious`                                    | `on`                        | `on`, `safe` or `off`: see below                                                                                   |
+| `limitMinutes`                                    | 20                          | The model is stopped after this                                                                                    |
+| `setupMinutes`                                    | 30                          |                                                                                                                    |
+| `environments`                                    | `~/.cache/swamp-muscriptor` |                                                                                                                    |
+| `uv`                                              | `uv`                        |                                                                                                                    |
 
 A setting can come from an environment variable, in the behavior's YAML. Under `swamp serve` that is the service's
 environment, not your shell's:
@@ -63,16 +71,20 @@ globalArguments:
 
 ### Which weights
 
-| `model`                  | `weightsRevision`                     |                                                                                   |
-| ------------------------ | ------------------------------------- | --------------------------------------------------------------------------------- |
-| any                      | `null`                                | The weights of that size downloaded last; the newest if there are none            |
-| any                      | one of its own commits                | Exactly those                                                                     |
-| another one, for one run | set on the behavior                   | The behavior's revision is left out: it belongs to its own model                  |
-| any                      | another size's commit, or none at all | Stops, and says whose it is if that is known, and where the right ones are listed |
-| any                      | an early commit without weights       | Stops and says so                                                                 |
+| `model`                  | `weightsRevision`                                 |                                                                                   |
+| ------------------------ | ------------------------------------------------- | --------------------------------------------------------------------------------- |
+| any                      | `null`                                            | The weights of that size downloaded last; the newest if there are none            |
+| any                      | one of its own commits, all 40 characters         | Exactly those                                                                     |
+| another one, for one run | set on the behavior                               | The behavior's revision is left out: it belongs to its own model                  |
+| any                      | another size's commit, or none at all             | Stops, and says whose it is if that is known, and where the right ones are listed |
+| any                      | a short commit, a branch or a tag, such as `main` | Refused before anything runs: the whole commit, or `null`                         |
+| any                      | an early commit without weights                   | Stops and says so                                                                 |
 
-Each size has a licence of its own to accept on Hugging Face; without it the run stops and says where. The record of a
-transcription has the revision that was used, whatever was asked for.
+Any other `model` is refused before anything runs, with the three names. A size whose licence isn't accepted stops the
+run, with the page to accept it on. When something is missing and `autoInstall` is off, the run stops and says how to
+get it. None of these stores anything. A size's commits are listed at
+`https://huggingface.co/MuScriptor/muscriptor-<size>/commits/main`. The record of a transcription has the revision that
+was used, whatever was asked for.
 
 ## Another version
 
