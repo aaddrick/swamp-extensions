@@ -3,6 +3,7 @@ import {
   behavior,
   type Deps,
   doFetch,
+  doTurn,
   isFresh,
   SiteBlockedError,
   type SiteResponse,
@@ -165,11 +166,42 @@ Deno.test("429 until retries run out: calls cool on itself and throws SiteBlocke
   assertEquals([ctx.calls[0].definition, ctx.calls[0].method], ["site-test", "cool"]);
 });
 
-Deno.test("500 until retries run out: gives up without a cool-down", async () => {
-  const ctx = fakeCtx({ retryDelaysMs: [1] });
-  const f = deps([500, 500].map((s) => () => new Response("", { status: s })));
-  await assertRejects(() => doFetch({ url: "https://site.test/r", refresh: false }, ctx, f.d), Error, "gave up");
+Deno.test("a site that is down ends like one that blocks us: growing waits, then the cool-down", async () => {
+  const down: Record<string, () => Response> = {
+    "HTTP 500": () => new Response("", { status: 500 }),
+    "HTTP 408": () => new Response("", { status: 408 }),
+    "TypeError: refused": () => {
+      throw new TypeError("refused");
+    },
+    "TimeoutError: Signal timed out.": () => {
+      throw new DOMException("Signal timed out.", "TimeoutError");
+    },
+    "TypeError: cut short": () =>
+      new Response(new ReadableStream({ start: (c) => c.error(new TypeError("cut short")) })),
+  };
+  for (const [why, answer] of Object.entries(down)) {
+    const ctx = fakeCtx({ retryDelaysMs: [1000, 5000] });
+    const f = deps([answer, answer, answer]);
+    const err = await assertRejects(() => get(ctx, f), SiteBlockedError, `${why} after 3 tries`);
+    assert(isSiteBlock(err.message), err.message);
+    assertEquals(f.slept, [1000, 5000]);
+    assertEquals(ctx.calls.map((c) => c.method), ["cool"]);
+  }
+});
+
+Deno.test("another tool's request gets the same waits, then the same cool-down", async () => {
+  const ctx = fakeCtx({ retryDelaysMs: [1000, 5000] });
+  const f = deps([]);
+  for (const retry of [0, 1, 2]) await doTurn({ note: "yt-dlp x", retry, why: "timed out" }, ctx, f.d);
+  assertEquals(f.slept, [1000, 5000]);
   assertEquals(ctx.calls.length, 0);
+  const err = await assertRejects(
+    () => doTurn({ note: "yt-dlp x", retry: 3, why: "timed out" }, ctx, f.d),
+    SiteBlockedError,
+    "timed out after 3 tries: yt-dlp x",
+  );
+  assert(isSiteBlock(err.message), err.message);
+  assertEquals(ctx.calls.map((c) => c.method), ["cool"]);
 });
 
 Deno.test("hosts outside the site are refused before any request", async () => {

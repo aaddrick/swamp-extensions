@@ -1,11 +1,6 @@
 /** Small, pure HTTP helpers for the site behavior. */
 
-/** Statuses that mean "the site wants us to slow down": these start a cool-down once retries run out. */
-export function isSlowDown(status: number): boolean {
-  return status === 429 || status === 503;
-}
-
-/** Statuses worth retrying: request timeout, slow-down, and server errors. */
+/** Statuses worth retrying, and that start a cool-down once retries run out: request timeout, slow-down, server errors. */
 export function isRetryable(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }

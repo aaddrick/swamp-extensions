@@ -9,10 +9,12 @@
  *   JSON, HTML, MIDI and audio all work) beside a `response` record; text
  *   bodies are also returned inline. Queryable with `swamp data query`.
  * - Retries: 408, 429 and 5xx and network errors, honouring a Retry-After of
- *   up to 30 s. The method holds the site's lock while it waits (other callers
- *   give up at 60 s), so a longer one starts the cool-down at once.
- * - Cool-down: when retries run out on 429/503, when Retry-After is long, or on
- *   the third 403 in a row (one file may be forbidden; a run of them is a ban),
+ *   up to 30 s, after the growing waits in `retryDelaysMs`. The method holds the
+ *   site's lock while it waits (other callers give up at 60 s), so a longer
+ *   Retry-After starts the cool-down at once.
+ * - Cool-down: a site that is down is treated like one that blocks us. When the
+ *   retries run out, whatever the reason, when Retry-After is long, or on the
+ *   third 403 in a row (one file may be forbidden; a run of them is a ban),
  *   the site moves to the `cooling` lifecycle state; swamp then refuses `fetch`
  *   and `turn` until `reopen` succeeds, after `cooldownMs` or Retry-After,
  *   whichever is later. Under swamp serve a trigger tries `reopen` every five
@@ -23,28 +25,23 @@
  * - Redirects: each hop is checked against `hosts` and paced like any request.
  * - Cancelling the run stops its waits and requests.
  * - `turn` paces a request made by another tool (e.g. yt-dlp) through the
- *   same clock and cool-down.
+ *   same clock and cool-down. When that tool got no answer, `turn` with
+ *   `retry` 1, 2, ... gives it the same waits, then the same cool-down.
  */
 import { z } from "npm:zod@4";
 import { cacheKey, normalizeUrl, sha256Hex } from "../../lib/cache_key.ts";
-import {
-  backoffMs,
-  hostAllowed,
-  isRedirect,
-  isRetryable,
-  isSlowDown,
-  isTextual,
-  parseRetryAfter,
-} from "../../lib/http.ts";
+import { backoffMs, hostAllowed, isRedirect, isRetryable, isTextual, parseRetryAfter } from "../../lib/http.ts";
 
 export const GlobalArgs = z.object({
   hosts: z.array(z.string().min(1)).min(1).describe("Hosts this site may request (subdomains included)"),
   minIntervalMs: z.number().int().min(0).default(3000).describe("Minimum gap between requests, across runs"),
   retryDelaysMs: z.array(z.number().int().min(0)).default([5000, 20000]).describe(
-    "Backoff before each retry; its length is the number of retries",
+    "Waits before each retry, growing; its length is the number of retries",
   ),
   timeoutMs: z.number().int().positive().default(60000).describe("Per-request timeout"),
-  cooldownMs: z.number().int().min(0).default(3600000).describe("How long to stay cooling after a block"),
+  cooldownMs: z.number().int().min(0).default(3600000).describe(
+    "How long to stay cooling after a block, or when the site is down",
+  ),
   maxAgeMs: z.number().int().min(0).default(0).describe("Default cache freshness; 0 = cached copies never expire"),
   textMaxBytes: z.number().int().min(0).default(2000000).describe("Largest text body returned inline"),
   userAgent: z.string().min(1).default("swamp-site/1.0 (personal tool)"),
@@ -91,10 +88,10 @@ export const MAX_RETRY_AFTER_MS = 30_000;
 export const MAX_FORBIDDEN = 3;
 const MAX_REDIRECTS = 5;
 
-/** The site is now cooling. Callers recognise a block by the words "cool-down" in the message. */
+/** The site blocks us or is down, and is now cooling. Callers recognise it by the word "cool-down" in the message. */
 export class SiteBlockedError extends Error {
-  constructor(public status: number, why: string) {
-    super(`site blocked us, cool-down started: ${why}`);
+  constructor(why: string) {
+    super(`site blocked us or is down, cool-down started: ${why}`);
   }
 }
 
@@ -171,31 +168,38 @@ export function isFresh(r: SiteResponse | null, maxAgeMs: number, now: number): 
 /**
  * GET `url`, following redirects by hand: the platform's own following would
  * leave the site's hosts unchecked. Every hop waits its turn and is recorded.
- * Returns the reason as a string on a network error or timeout.
+ * Returns the reason as a string on a network error or timeout, also one that
+ * cuts the body short.
  */
-async function request(url: string, ctx: Ctx, g: GlobalArgs, deps: Deps): Promise<Response | string> {
+async function request(
+  url: string,
+  ctx: Ctx,
+  g: GlobalArgs,
+  deps: Deps,
+): Promise<{ res: Response; bytes: Uint8Array<ArrayBuffer> } | string> {
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const t = await waitTurn(ctx, g, deps);
     const timeout = AbortSignal.timeout(g.timeoutMs);
-    let res: Response | null = null;
+    let got: { res: Response; bytes: Uint8Array<ArrayBuffer> } | null = null;
     let failed = "";
     try {
-      res = await deps.fetch(url, {
+      const res = await deps.fetch(url, {
         headers: { "User-Agent": g.userAgent, "Accept": g.accept },
         redirect: "manual",
         signal: ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout,
       });
+      got = { res, bytes: new Uint8Array(await res.arrayBuffer()) };
     } catch (err) {
       failed = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     }
-    await recordRequest(ctx, t, res?.status ?? null, url, deps);
-    if (!res) {
+    await recordRequest(ctx, t, got?.res.status ?? null, url, deps);
+    if (!got) {
       ctx.signal?.throwIfAborted(); // cancelled, not a network error to retry
       return failed;
     }
+    const { res } = got;
     const location = isRedirect(res.status) ? res.headers.get("location") : null;
-    if (!location) return res;
-    await res.body?.cancel();
+    if (!location) return got;
     const next = new URL(location, url).href;
     if (!hostAllowed(next, g.hosts)) {
       throw new Error(`${url} redirects to ${next}, which is not on this site's hosts (${g.hosts.join(", ")})`);
@@ -206,20 +210,20 @@ async function request(url: string, ctx: Ctx, g: GlobalArgs, deps: Deps): Promis
 }
 
 /** Move this site to `cooling`, for at least `minMs`, and throw SiteBlockedError. */
-async function block(ctx: Ctx, status: number, reason: string, minMs = 0): Promise<never> {
+async function block(ctx: Ctx, reason: string, minMs = 0): Promise<never> {
   const r = await ctx.runModel({
     definition: ctx.definition.name,
     method: "cool",
     arguments: { reason, minMs },
   });
   if (!r.ok) throw new Error(`could not start the cool-down: ${r.error.message}`);
-  throw new SiteBlockedError(status, reason);
+  throw new SiteBlockedError(reason);
 }
 
 /**
  * The fetch method's body. Returns the data handles written. Throws
- * SiteBlockedError (after moving the site to `cooling`) when the site keeps
- * asking us to slow down, asks for a long wait, or keeps answering 403.
+ * SiteBlockedError (after moving the site to `cooling`) when the retries run
+ * out, or the site asks for a long wait or keeps answering 403.
  */
 export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) {
   const g = GlobalArgs.parse(ctx.globalArgs ?? {});
@@ -233,20 +237,20 @@ export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) 
     return [handle];
   }
 
-  let lastStatus = 0;
   let lastReason = "";
   let retryAfter: number | undefined;
   for (let attempt = 0; attempt <= g.retryDelaysMs.length; attempt++) {
-    const res = await request(args.url, ctx, g, deps);
-    if (typeof res === "string") {
-      lastReason = res;
+    const got = await request(args.url, ctx, g, deps);
+    if (typeof got === "string") {
+      lastReason = got;
+      retryAfter = undefined;
       if (attempt < g.retryDelaysMs.length) await deps.sleep(backoffMs(attempt, g.retryDelaysMs), ctx.signal);
       continue;
     }
 
+    const { res, bytes } = got;
     retryAfter = parseRetryAfter(res.headers.get("retry-after"), deps.now());
     if (!isRetryable(res.status)) {
-      const bytes = new Uint8Array(await res.arrayBuffer());
       const contentType = res.headers.get("content-type");
       const handles = [];
       let bodyData: string | null = null;
@@ -276,26 +280,33 @@ export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) 
       );
       const { forbiddenInARow } = await readThrottle(ctx);
       if (res.status === 403 && forbiddenInARow >= MAX_FORBIDDEN) {
-        await block(ctx, 403, `HTTP 403 ${forbiddenInARow} times in a row: ${args.url}`, retryAfter);
+        await block(ctx, `HTTP 403 ${forbiddenInARow} times in a row: ${args.url}`, retryAfter);
       }
       return handles;
     }
 
-    lastStatus = res.status;
     lastReason = `HTTP ${res.status}`;
-    await res.body?.cancel();
     if (retryAfter !== undefined && retryAfter > MAX_RETRY_AFTER_MS) {
-      await block(ctx, res.status, `HTTP ${res.status}, Retry-After ${retryAfter / 1000} s: ${args.url}`, retryAfter);
+      await block(ctx, `HTTP ${res.status}, Retry-After ${retryAfter / 1000} s: ${args.url}`, retryAfter);
     }
     if (attempt < g.retryDelaysMs.length) {
       await deps.sleep(backoffMs(attempt, g.retryDelaysMs, retryAfter), ctx.signal);
     }
   }
 
-  if (isSlowDown(lastStatus)) {
-    await block(ctx, lastStatus, `${lastReason} after ${g.retryDelaysMs.length + 1} tries: ${args.url}`, retryAfter);
-  }
-  throw new Error(`gave up after ${g.retryDelaysMs.length + 1} tries (${lastReason}): ${args.url}`);
+  return await block(ctx, `${lastReason} after ${g.retryDelaysMs.length + 1} tries: ${args.url}`, retryAfter);
+}
+
+type TurnArgs = { note: string; retry?: number; why?: string };
+
+/** The turn method's body: a slot for another tool's request, or for its next retry. */
+export async function doTurn(args: TurnArgs, ctx: Ctx, deps: Deps = realDeps) {
+  const g = GlobalArgs.parse(ctx.globalArgs ?? {});
+  const retry = args.retry ?? 0;
+  if (retry > g.retryDelaysMs.length) await block(ctx, `${args.why ?? "no answer"} after ${retry} tries: ${args.note}`);
+  if (retry > 0) await deps.sleep(g.retryDelaysMs[retry - 1], ctx.signal);
+  const t = await waitTurn(ctx, g, deps);
+  return [await recordRequest(ctx, t, null, args.note, deps)];
 }
 
 export const behavior = {
@@ -333,12 +344,14 @@ export const behavior = {
     },
     turn: {
       description: "Wait for this site's next slot and record a request made by another tool (e.g. yt-dlp)",
-      arguments: z.object({ note: z.string().default("external request") }),
-      execute: async (args: { note: string }, ctx: Ctx) => {
-        const g = GlobalArgs.parse(ctx.globalArgs ?? {});
-        const t = await waitTurn(ctx, g, realDeps);
-        return { dataHandles: [await recordRequest(ctx, t, null, args.note, realDeps)] };
-      },
+      arguments: z.object({
+        note: z.string().default("external request"),
+        retry: z.number().int().min(0).default(0).describe(
+          "How many tries got no answer: waits retryDelaysMs first, or starts the cool-down when none are left",
+        ),
+        why: z.string().optional().describe("Why the last try got no answer"),
+      }),
+      execute: async (args: TurnArgs, ctx: Ctx) => ({ dataHandles: await doTurn(args, ctx) }),
     },
     cool: {
       description: "Start a cool-down: fetch and turn are refused until reopen",
