@@ -31,6 +31,7 @@ The result's `response` attributes carry `status`, `ok`, `contentType`, `sha256`
   Non-2xx statuses other than retryable ones are recorded (`ok: false`) and not cached as bodies.
 - `turn {note?, retry?, why?}`: pace and record an external request. When try number `retry` got no answer, call it
   again with `retry` 1, 2, ...: it waits `retryDelaysMs` in turn, then starts the cool-down and fails.
+- `forget {urls}`: delete the cached copies of these addresses. Makes no request, and works while cooling.
 - `cool {reason, minMs?}` / `reopen {force?}`: the cool-down, normally driven by `fetch` itself.
 
 ## Tests

@@ -27,6 +27,8 @@
  * - `turn` paces a request made by another tool (e.g. yt-dlp) through the
  *   same clock and cool-down. When that tool got no answer, `turn` with
  *   `retry` 1, 2, ... gives it the same waits, then the same cool-down.
+ * - `forget` deletes the cached copies of the addresses it is given, in any
+ *   state: it makes no request.
  */
 import { z } from "npm:zod@4";
 import { cacheKey, normalizeUrl, sha256Hex } from "../../lib/cache_key.ts";
@@ -309,6 +311,19 @@ export async function doTurn(args: TurnArgs, ctx: Ctx, deps: Deps = realDeps) {
   return [await recordRequest(ctx, t, null, args.note, deps)];
 }
 
+/** The forget method's body: the body goes first, so what broke off is found again by its response. */
+export async function doForget(args: { urls: string[] }, ctx: Ctx) {
+  let forgotten = 0;
+  for (const url of new Set(args.urls)) {
+    const key = await cacheKey(url);
+    if (!(await ctx.readResource?.(`r-${key}`))) continue;
+    for (const name of [`b-${key}`, `r-${key}`]) await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, name);
+    forgotten++;
+  }
+  ctx.logger?.info(`forgot ${forgotten} of ${args.urls.length} addresses`);
+  return { dataHandles: [] };
+}
+
 export const behavior = {
   type: "@aaddrick/site",
   version: "2026.12.20.1",
@@ -353,6 +368,12 @@ export const behavior = {
       }),
       execute: async (args: TurnArgs, ctx: Ctx) => ({ dataHandles: await doTurn(args, ctx) }),
     },
+    forget: {
+      description: "Delete the cached copies of these addresses; one that isn't cached is skipped",
+      kind: "action",
+      arguments: z.object({ urls: z.array(z.string().url()).min(1) }),
+      execute: (args: { urls: string[] }, ctx: Ctx) => doForget(args, ctx),
+    },
     cool: {
       description: "Start a cool-down: fetch and turn are refused until reopen",
       arguments: z.object({
@@ -395,6 +416,7 @@ export const behavior = {
     transitions: {
       fetch: { from: ["open"] },
       turn: { from: ["open"] },
+      forget: { from: "*" },
       cool: { from: ["open"], to: "cooling" },
       reopen: {
         from: ["cooling"],
