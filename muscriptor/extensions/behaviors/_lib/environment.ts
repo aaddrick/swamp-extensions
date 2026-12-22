@@ -76,6 +76,9 @@ async function make(folder: string, wanted: Wanted, opt: Uv, beforeMaking: () =>
     await uv(["venv", "--no-cache", "--python", PYTHON, part]);
     await uv(["pip", "install", "--python", pythonOf(part), ...before, wants]);
     await Deno.remove(`${part}/download`, { recursive: true });
+    // One at a time from here, or two could both find nothing there. (The other lock is shared: both are using it.)
+    using placing = await Deno.open(`${folder}.placing.lock`, { create: true, write: true });
+    await placing.lock(true);
     if (await exists(pythonOf(folder))) return; // made by someone else meanwhile, who may be using it
     if (await exists(folder)) await Deno.remove(folder, { recursive: true }); // its Python is gone
     await Deno.rename(part, folder);

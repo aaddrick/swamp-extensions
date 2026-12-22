@@ -216,14 +216,33 @@ Deno.test("an environment someone is using is not deleted, by prune or a new ver
   assertEquals((await t.folders()).length, 1);
 });
 
-Deno.test("two set-ups of one version at once: the first environment stays, whoever finishes second", async () => {
-  await using t = await setup();
-  await Promise.all([t.transcribe({ name: "a" }), t.transcribe({ name: "b" })]);
-  const marker = `${t.root}/env/${folderName({ version: "0.4.0", packagesBefore: "2026-12-20T05:51:14Z" })}/bin/python`;
-  const before = (await Deno.stat(marker)).ino;
-  assertEquals((await t.folders()).length, 1);
-  await t.transcribe({ name: "c" });
-  assertEquals((await Deno.stat(marker)).ino, before);
+Deno.test("many set-ups of one version at once: the first environment stays, whoever finishes later", async () => {
+  for (let round = 0; round < 25; round++) {
+    await using t = await setup();
+    const wanted = { version: "0.4.0", packagesBefore: "2026-12-20T05:51:14Z" };
+    const python = `${t.root}/env/${folderName(wanted)}/bin/python`, seen = new Set<number | null>();
+    // What each finds when its set-up is done has to be the same file, and still there.
+    const run: RunTool = async (command, args, opt) => {
+      if (args[0] === "venv") {
+        const part = args.find((a) => a.endsWith(".part"))!;
+        await Deno.mkdir(`${part}/bin`, { recursive: true });
+        await Deno.writeTextFile(`${part}/bin/python`, "");
+      } else if (args[0] === "pip" && args[1] === "install") await Deno.mkdir(opt.env!.UV_CACHE_DIR);
+      return { success: command === "uv", stdout: "", stderr: "", timedOut: false };
+    };
+    const opt = { uv: "uv", setupMinutes: 1, signal: t.ctx.signal, run };
+    await Promise.all(
+      Array.from(
+        { length: 6 },
+        () =>
+          withEnvironment(`${t.root}/env`, wanted, opt, () => Promise.resolve(), async () => {
+            seen.add((await Deno.stat(python)).ino);
+          }),
+      ),
+    );
+    seen.add((await Deno.stat(python)).ino);
+    assertEquals([seen.size, (await t.folders()).length], [1, 1]);
+  }
 });
 
 Deno.test("a clean-up that fails is a warning: the transcription stands", async () => {
