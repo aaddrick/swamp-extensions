@@ -88,6 +88,8 @@ swamp behavior run muscriptor prune --input dryRun:json=false --input weights:js
 ## Good to know
 
 - Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
+- It runs two programs, never through a shell: `uv`, and the Python of the environment uv made. They see only the
+  variables listed in `_lib/process.ts`. `version` and `packagesBefore` are checked before they reach uv.
 - If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes.
 - `forget {names}` deletes transcriptions.
 - With `weightsRevision: null`, weights that `install` fetched later are used for new audio; audio already heard needs `again`.

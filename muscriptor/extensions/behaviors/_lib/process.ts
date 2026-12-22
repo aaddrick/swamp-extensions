@@ -27,6 +27,8 @@ export const runTool: RunTool = async (command, args, opt) => {
     const value = Deno.env.get(name);
     if (value) env[name] = value;
   }
+  // uv and the model are programs of their own; the README says which are run and with what.
+  // swamp-quality-ignore deno-command
   const child = new Deno.Command(command, {
     args,
     clearEnv: true,

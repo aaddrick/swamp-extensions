@@ -49,6 +49,7 @@ const settings = {
   ),
 };
 
+/** Every setting, with its default. */
 export const GlobalArgs = z.object({
   ...settings,
   version: settings.version.default("0.4.0"),
@@ -72,9 +73,11 @@ export const GlobalArgs = z.object({
   ),
   uv: z.string().min(1).default("uv"),
 });
+/** The settings as `ctx.globalArgs` has them. */
 export type GlobalArgs = z.infer<typeof GlobalArgs>;
 
 const Name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+/** What `transcribe` takes: a name, one source of audio, and any setting for this run only. */
 export const TranscribeArgs = z.object({
   name: Name.describe("What to call the result"),
   path: z.string().startsWith("/").optional().describe("The audio, a file on this machine: WAV, FLAC, MP3 or OGG"),
@@ -100,6 +103,7 @@ const UsedSchema = z.object({
 });
 const NotesSchema = HeardSchema.extend({ audioSha256: z.string(), used: UsedSchema });
 
+/** The record of one transcription, `transcription-<name>`. */
 export const TranscriptionSchema = z.object({
   name: z.string(),
   audio: z.string().describe("where it was read from"),
@@ -118,6 +122,7 @@ export const TranscriptionSchema = z.object({
   peakGpuMb: z.number().nullable(),
   cutShort: z.number().int().describe("times the model gave up on a 5 s piece, leaving its end out"),
 });
+/** One transcription, as `transcription-<name>` has it. */
 export type Transcription = z.infer<typeof TranscriptionSchema>;
 
 const WeightsSchema = z.object({ model: z.string(), revision: z.string(), bytes: z.number(), main: z.boolean() });
@@ -490,6 +495,7 @@ export function methods(run: RunTool = runTool) {
   };
 }
 
+/** The behavior type swamp loads. */
 export const behavior = {
   type: "@aaddrick/muscriptor",
   version: "2026.12.22.1",
