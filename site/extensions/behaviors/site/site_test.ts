@@ -3,6 +3,7 @@ import {
   behavior,
   type Deps,
   doFetch,
+  doForget,
   doTurn,
   isFresh,
   SiteBlockedError,
@@ -360,4 +361,27 @@ Deno.test("a redirect loop ends", async () => {
   const f = deps(Array.from({ length: 50 }, () => status(302, { location: "/x" })));
   await assertRejects(() => get(ctx, f), Error, "redirects");
   assertEquals(f.count(), 6);
+});
+
+Deno.test("forget deletes only the named copies, however the address is spelled", async () => {
+  const ctx = fakeCtx({});
+  const f = deps([() => new Response("a"), () => new Response("b"), () => new Response("c")]);
+  await doFetch({ url: "https://site.test/x?a=1&b=2", refresh: false }, ctx, f.d);
+  await doFetch({ url: "https://site.test/y", refresh: false }, ctx, f.d);
+  const gone: string[] = [];
+  const dataRepository = {
+    delete: (type: string, id: string, name: string) => {
+      gone.push(name);
+      assertEquals([type, id], ["t", "i"]);
+      delete ctx.res[name], delete ctx.files[name];
+      return Promise.resolve();
+    },
+  };
+  const c = { ...ctx, modelType: "t", modelId: "i", dataRepository };
+  await doForget({ urls: ["https://SITE.test/x?b=2&a=1", "https://site.test/never"] }, c);
+  const x = await cacheKey("https://site.test/x?a=1&b=2"), y = await cacheKey("https://site.test/y");
+  assertEquals(gone, [`b-${x}`, `r-${x}`]);
+  assertEquals([Object.keys(ctx.files), `r-${y}` in ctx.res, "throttle" in ctx.res], [[`b-${y}`], true, true]);
+  await doFetch({ url: "https://site.test/x?a=1&b=2", refresh: false }, ctx, f.d); // asked again
+  assertEquals(f.count(), 3);
 });
