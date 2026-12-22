@@ -337,7 +337,7 @@ export function methods(run: RunTool = runTool) {
   return {
     install: {
       description:
-        "Make MuScriptor's Python environment and download the weights; deletes nothing . First accept the licence of the model on huggingface.co/MuScriptor, and sign in here with `uvx hf auth login`",
+        "Make MuScriptor's Python environment and download the weights; deletes nothing. First accept the licence of the model on huggingface.co/MuScriptor, and sign in here with `uvx hf auth login`",
       kind: "action" as const,
       arguments: z.object({}),
       execute: async (_: unknown, ctx: Ctx) => {
