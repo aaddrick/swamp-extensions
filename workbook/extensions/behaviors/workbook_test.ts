@@ -32,8 +32,8 @@ function context(repoDir = "", name = "workbook") {
   return { own, run };
 }
 
-async function plan() {
-  const { own, run } = context();
+async function plan(repoDir = "") {
+  const { own, run } = context(repoDir);
   await run("section", { id: "next", title: "Next to build" });
   await run("section", { id: "owner", title: "Waiting on the owner" });
   await run("section", { id: "later", title: "Later" });
@@ -332,7 +332,8 @@ Deno.test({
       const files = () => [...Deno.readDirSync(dir)].map((f) => f.name).sort();
       await assertRejects(() => context().run("backup", { folder: dir }), Error, "nothing to back up");
       assertEquals(files(), []);
-      const p = await plan(), others = ["mine.json", "workbook-notes.json", "other-20261222T100000000Z.json", "workbook-20261222.json"];
+      // Another repo's backups among them, in the same folder.
+      const p = await plan("/x/Tea shop"), others = ["mine.json", "tea-shop-workbook-notes.json", "acme-workbook-20261222T100000000Z.json", "tea-shop-workbook-20261222.json"];
       for (const f of others) await Deno.writeTextFile(`${dir}/${f}`, "keep me");
       await p.run("handover", { text: "now" });
       await p.run("box", { id: "a", title: "A" });
@@ -356,6 +357,13 @@ Deno.test({
       const left = files();
       assertEquals(others.every((f) => left.includes(f)), true);
       assertEquals(left.length, others.length + 2);
+
+      // The clock went back: what was just written sorts first, and stays.
+      await Deno.writeTextFile(`${dir}/tea-shop-workbook-29991231T000000000Z.json`, "{}");
+      await p.run("add", { title: "three" });
+      await p.run("backup", { folder: dir, keep: 1 });
+      assertEquals((await Deno.stat(p.own.backup.backup.file)).isFile, true);
+      assertEquals(files().some((f) => f.endsWith(".part")), false);
     } finally {
       await Deno.remove(dir, { recursive: true });
     }

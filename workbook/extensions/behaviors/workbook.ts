@@ -236,6 +236,13 @@ async function everything(ctx: C): Promise<{ text: string; records: number }> {
   return { text: JSON.stringify(w, null, 1) + "\n", records };
 }
 
+/** The repo's folder as a name: plain lowercase words joined by hyphens, or nothing. */
+const repoName = (repoDir: string) =>
+  repoDir.replace(/[\\/]+$/, "").replace(/^.*[\\/]/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(
+    /^-|-$/g,
+    "",
+  );
+
 /** A full path for `~/…`, a path from the repo's root, or a full one. */
 export function folderPath(folder: string, repoDir: string, home: () => string | undefined): string {
   const f = folder.replace(/(?<=.)[\\/]+$/, "");
@@ -587,7 +594,7 @@ export const behavior = {
             "give a title the first time: it is all swamp's app menu shows, so name the project and what is in it",
           );
         }
-        const name = args.name ?? was?.name ?? folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const name = args.name ?? was?.name ?? repoName(ctx.repoDir);
         if (!name) throw new Error(`"${folder}" gives no name of plain letters and digits: give one with name`);
         const server = args.server ?? was?.server ?? "";
         const collective = args.collective ?? was?.collective ?? (was ? "aaddrick" : "local");
@@ -704,7 +711,7 @@ export const behavior = {
         const folder = folderPath(args.folder, ctx.repoDir, () => Deno.env.get("HOME") ?? Deno.env.get("USERPROFILE"));
         await Deno.mkdir(folder, { recursive: true });
         // Only files with exactly this name are ever read or deleted.
-        const start = `${ctx.definition.name}-`, stamp = /^\d{8}T\d{9}Z\.json$/;
+        const start = `${repoName(ctx.repoDir) || "repo"}-${ctx.definition.name}-`, stamp = /^\d{8}T\d{9}Z\.json$/;
         const names = async () => {
           const found: string[] = [];
           for await (const f of Deno.readDir(folder)) {
@@ -718,11 +725,17 @@ export const behavior = {
         if (written) {
           // Under another name until it is whole, so that a half-written file never counts as a backup.
           const part = `${folder}/${file}.part`;
-          await Deno.writeTextFile(part, text, { mode: 0o600 });
-          if (await Deno.readTextFile(part) !== text) throw new Error(`${part} doesn't read back as it was written`);
-          await Deno.rename(part, `${folder}/${file}`);
+          try {
+            await Deno.writeTextFile(part, text, { mode: 0o600 });
+            if (await Deno.readTextFile(part) !== text) throw new Error(`${part} doesn't read back as it was written`);
+            await Deno.rename(part, `${folder}/${file}`);
+          } catch (e) {
+            await Deno.remove(part).catch(() => {});
+            throw e;
+          }
         }
-        const removed = (await names()).slice(0, -args.keep);
+        // Never the current one, also when the clock went back and its name sorts first.
+        const removed = (await names()).slice(0, -args.keep).filter((f) => f !== file);
         for (const f of removed) await Deno.remove(`${folder}/${f}`);
         ctx.logger.info(written ? "Backed up {records} records to {file}" : "Nothing changed since {file}", {
           records,

@@ -69,8 +69,8 @@ swamp behavior run workbook backup --input folder=~/backups/acme-shop
 
 It writes every record to one JSON file in that folder, on the machine that runs swamp for the repo, and only
 if something changed since the last one. It keeps the newest 30 (`--input keep:json=60` for more) and deletes
-only files it wrote itself. Give each workbook a folder of its own. An empty workbook is refused, so that lost
-data never pushes good backups out.
+only files it wrote itself, which are called `<repo>-<behavior>-<time>.json`. Two repos with the same folder name
+need a backup folder each. An empty workbook is refused, so that lost data never pushes good backups out.
 
 - A folder on the same disk helps against `git clean` and mistakes, not against a dead disk. For encrypted copies
   elsewhere, point a backup tool at that folder; `@magistr/restic` in the swamp registry does it from a workflow
@@ -97,7 +97,7 @@ jobs:
 `restore` puts them back, only into an empty workbook (one just created, without `setup`):
 
 ```bash
-swamp behavior run workbook restore --stdin --literal-inputs < ~/backups/acme-shop/workbook-<date>.json
+swamp behavior run workbook restore --stdin --literal-inputs < ~/backups/acme-shop/acme-shop-workbook-<time>.json
 ```
 
 ## Change it
