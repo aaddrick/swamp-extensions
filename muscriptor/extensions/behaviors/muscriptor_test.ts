@@ -34,12 +34,13 @@ const weights = [
 async function setup(
   globalArgs: Record<string, unknown> = {},
   fail: Record<string, string> = {},
-  answers: { missing?: boolean } = {},
+  answers: { missing?: boolean; always?: boolean } = {},
 ) {
   const root = await Deno.makeTempDir(),
     asked: [string, Record<string, unknown>][] = [],
     uv: string[][] = [],
-    warned: string[] = [];
+    warned: string[] = [],
+    minutes: number[] = [];
   await Deno.writeTextFile(`${root}/a.wav`, "RIFF");
   const no = (stderr: string) => Promise.resolve({ success: false, stdout: "", stderr, timedOut: false });
   const run: RunTool = async (command, args, opt) => {
@@ -58,9 +59,11 @@ async function setup(
     } else {
       const [, , what, given, out] = args;
       asked.push([what, JSON.parse(given)]);
+      minutes.push(opt.timeoutMs / 60_000);
       if (fail[what]) return no(fail[what]);
       await Deno.stat(command); // the environment is there
-      const missing = answers.missing && what === "transcribe" && !asked.some(([w]) => w === "fetch");
+      const missing = answers.missing && what === "transcribe" &&
+        (answers.always || !asked.some(([w]) => w === "fetch"));
       const answer = missing
         ? { missing: true }
         : { transcribe: said, weights, delete: [], fetch: { revision: REV, packages: ["muscriptor==0.4.0"] } }[what];
@@ -92,6 +95,7 @@ async function setup(
     root,
     ctx,
     warned,
+    minutes,
     asked,
     uv,
     files,
@@ -276,13 +280,15 @@ Deno.test("a clean-up makes no environment, though its own was deleted meanwhile
 const FAKES: Record<string, string> = {
   "torch.py": "class cuda:\n    max_memory_reserved = staticmethod(lambda: 3 * 2**20)\n",
   "huggingface_hub/__init__.py": `import os
-def hf_hub_download(repo, name, revision=None):
-    assert os.environ["HF_HUB_OFFLINE"] == "1"
+from . import constants
+def hf_hub_download(repo, name, revision=None, local_files_only=False):
+    assert os.environ["HF_HUB_OFFLINE"] == "1" and local_files_only
     if "large" in repo:
         from .errors import LocalEntryNotFoundError
         raise LocalEntryNotFoundError()
     return "/cache/snapshots/%s/%s" % (revision or "main-revision", name)
 `,
+  "huggingface_hub/constants.py": "import os\nHF_HUB_CACHE = os.environ['HF_HUB_CACHE']\n",
   "huggingface_hub/errors.py": "class LocalEntryNotFoundError(Exception): pass\n",
   "muscriptor.py": `import json, sys, types, warnings
 class NoteStartEvent:
@@ -328,6 +334,7 @@ Deno.test("(real processes) the Python script, with stand-ins for its packages",
       return runTool("python3", ["-I", "-", "transcribe", JSON.stringify(given), `${dir}/out.json`], {
         signal: new AbortController().signal,
         timeoutMs: 20_000,
+        env: { HF_HUB_CACHE: `${dir}/cache` },
         input: `import sys\nsys.path.insert(0, ${JSON.stringify(dir)})\n${SCRIPT}`,
       });
     };
@@ -346,7 +353,19 @@ Deno.test("(real processes) the Python script, with stand-ins for its packages",
     });
     assertStringIncludes((await ask({ audio: "endless" })).stderr, "1 notes never ended");
     await ask({ model: "large" });
-    assertEquals(JSON.parse(await Deno.readTextFile(`${dir}/out.json`)), { missing: true });
+    const answer = async () => JSON.parse(await Deno.readTextFile(`${dir}/out.json`));
+    assertEquals(await answer(), { missing: true });
+    // main has no weights, as after a broken download: the ones downloaded last are used, unless a revision is asked for.
+    for (const [rev, day] of [[OLD, 1], [REV, 2]] as const) {
+      const snapshot = `${dir}/cache/models--MuScriptor--muscriptor-large/snapshots/${rev}`;
+      await Deno.mkdir(snapshot, { recursive: true });
+      await Deno.writeTextFile(`${snapshot}/model.safetensors`, "");
+      await Deno.utime(`${snapshot}/model.safetensors`, day, day);
+    }
+    assert((await ask({ model: "large", revision: null })).success);
+    assertEquals((await answer()).revision, REV);
+    await ask({ model: "large" });
+    assertEquals(await answer(), { missing: true });
     const sampled = JSON.parse((await ask({ temperature: 0.5, batchSize: 4 })).stdout);
     assertEquals([sampled.prelude_forcing, sampled.use_sampling, sampled.temperature], [false, true, 0.5]);
   } finally {
@@ -381,16 +400,21 @@ def snapshot_download(repo, revision=None, allow_patterns=None):
     assert "HF_HUB_OFFLINE" not in os.environ
     if "large" in repo: raise GatedRepoError(403)
     if revision == "offline": raise LocalEntryNotFoundError()
-    if revision == "broken": raise HfHubHTTPError(500)
+    if revision in ("broken", "token"):  # as the library does: the answer is behind 'not found locally'
+        try: raise HfHubHTTPError(500 if revision == "broken" else 403)
+        except HfHubHTTPError as e: raise LocalEntryNotFoundError() from e
     if revision in ("nobody", "of-small"): raise RevisionNotFoundError(404)
     return ${JSON.stringify(dir)} + "/snap/" + (revision or "${REV}")
 def scan_cache_dir():
-    v = types.SimpleNamespace(commit_hash="of-small", size_on_disk=1, refs=["main"])
-    return types.SimpleNamespace(repos=[types.SimpleNamespace(repo_id="MuScriptor/muscriptor-small", revisions=[v])])
+    def rev(name, file): return types.SimpleNamespace(
+        commit_hash=name, size_on_disk=1, refs=["main"], files=[types.SimpleNamespace(file_name=file)])
+    revs = [rev("of-small", "model.safetensors"), rev("half", "config.json")]
+    return types.SimpleNamespace(repos=[types.SimpleNamespace(repo_id="MuScriptor/muscriptor-small", revisions=revs)])
 `,
     );
-    const fetch = (size: string, revision: string | null) =>
-      runTool("python3", ["-I", "-", "fetch", JSON.stringify({ size, revision }), `${dir}/out.json`], {
+    const fetch = (size: string, revision: string | null) => script("fetch", { size, revision });
+    const script = (what: string, given: Record<string, unknown>) =>
+      runTool("python3", ["-I", "-", what, JSON.stringify(given), `${dir}/out.json`], {
         signal: new AbortController().signal,
         timeoutMs: 20_000,
         input: `import sys\nsys.path.insert(0, ${JSON.stringify(dir)})\n${SCRIPT}`,
@@ -402,7 +426,8 @@ def scan_cache_dir():
         ["medium", OLD, "has no model.safetensors in it"],
         ["medium", "offline", "Hugging Face can't be reached"],
         ["large", null, "accept: do that at https://huggingface.co/MuScriptor/muscriptor-large"],
-        ["medium", "broken", "HfHubHTTPError"],
+        ["medium", "broken", "Hugging Face answered with error 500"],
+        ["medium", "token", "permission to read public gated repositories"],
       ] as const
     ) {
       const r = await fetch(size, revision);
@@ -411,6 +436,10 @@ def scan_cache_dir():
     }
     assert((await fetch("medium", null)).success);
     assertEquals(JSON.parse(await Deno.readTextFile(`${dir}/out.json`)).revision, REV);
+    // A revision whose download broke off isn't weights, or prune would keep it and delete the good ones.
+    assert((await script("weights", {})).success);
+    const listed = JSON.parse(await Deno.readTextFile(`${dir}/out.json`));
+    assertEquals(listed.map((w: { revision: string }) => w.revision), ["of-small"]);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -421,12 +450,40 @@ Deno.test("missing weights are downloaded once, and then it listens", async () =
   assertEquals((await t.transcribe()).length, 3);
   assertEquals(t.asked.map(([w]) => w), ["transcribe", "fetch", "transcribe"]);
   assertEquals(t.asked[1][1], { size: "medium", revision: OLD });
+
+  await using u = await setup({ weightsRevision: OLD, setupMinutes: 7 }, {}, { missing: true });
+  await u.transcribe({ model: "large", autoInstall: true });
+  assertEquals(u.asked[1], ["fetch", { size: "large", revision: null }]);
+  assertEquals(u.minutes[1], 7);
 });
 
 Deno.test("a bad model and revision stop with the script's reason, and store nothing", async () => {
   await using t = await setup({ weightsRevision: OLD }, { fetch: "it belongs to small" }, { missing: true });
   await assertRejects(() => t.transcribe(), Error, "it belongs to small");
   assertEquals([t.files.size, t.records.size], [0, 0]);
+});
+
+Deno.test("another model or revision for one run deletes no weights; prune keeps a pinned revision", async () => {
+  await using t = await setup({ keepPrevious: "safe" });
+  await t.transcribe({ model: "large" });
+  await t.transcribe({ weightsRevision: REV });
+  await t.transcribe({ version: "0.3.0" });
+  assert(!t.asked.some(([w]) => w === "delete" || w === "weights"));
+  await using u = await setup({ weightsRevision: OLD });
+  await u.transcribe();
+  await u.m.prune.execute({ dryRun: false, weights: true }, u.ctx);
+  assertEquals(u.asked.at(-1), ["delete", { revisions: [REV, "c".repeat(40)] }]);
+});
+
+Deno.test("weights that never arrive, or a run's own autoInstall off, stop it", async () => {
+  await using t = await setup({}, {}, { missing: true, always: true });
+  await assertRejects(() => t.transcribe(), Error, "can't be found");
+  await assertRejects(() => t.transcribe({ autoInstall: false }), Error, "autoInstall is off");
+  await assertRejects(
+    () => t.transcribe({ version: "0.3.0", autoInstall: false }),
+    Error,
+    "environment of MuScriptor 0.3.0",
+  );
 });
 
 Deno.test("another model for one run leaves the behavior's revision out, unless one is given", async () => {

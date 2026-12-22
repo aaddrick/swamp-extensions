@@ -31,7 +31,7 @@ export const GlobalArgs = z.object({
     "Which weights. Each has a licence of its own to accept on huggingface.co/MuScriptor",
   ).default("medium"),
   weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
-    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null is the one downloaded last",
+    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null takes what is on this machine, or else the newest",
   ).default(null),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).default("auto"),
   instruments: z.array(z.string().min(1)).describe(
@@ -100,7 +100,7 @@ export const TranscribeArgs = z.object({
     "Which weights. Each has a licence of its own to accept on huggingface.co/MuScriptor",
   ).optional(),
   weightsRevision: z.string().regex(/^[0-9a-f]{40}$/, "a whole commit of 40 characters, or null").nullable().describe(
-    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null is the one downloaded last",
+    "Whole commit (40 characters) of the weights on Hugging Face, for this model only; null takes what is on this machine, or else the newest",
   ).optional(),
   device: z.enum(["auto", "cuda", "mps", "cpu"]).optional(),
   instruments: z.array(z.string().min(1)).describe(
@@ -262,7 +262,13 @@ export function methods(run: RunTool = runTool) {
         timeoutMs: minutes * 60_000,
         input: SCRIPT,
       });
-      if (r.timedOut) throw new Error(`MuScriptor was stopped after ${minutes} minutes without finishing (${what})`);
+      if (r.timedOut) {
+        throw new Error(
+          what === "fetch"
+            ? `the weights weren't downloaded within ${minutes} minutes: raise setupMinutes, because the next try starts over`
+            : `MuScriptor was stopped after ${minutes} minutes without finishing (${what})`,
+        );
+      }
       if (!r.success) {
         throw new Error(`MuScriptor failed (${what}): ${r.stderr.trim().slice(-800) || "it gave no reason"}`);
       }
@@ -438,7 +444,7 @@ export function methods(run: RunTool = runTool) {
               if ("missing" in answer) {
                 const which = `the ${model} weights${g.weightsRevision ? ` at revision ${g.weightsRevision}` : ""}`;
                 if (!g.autoInstall) throw new Error(`${which} aren't on this machine and ${off}`);
-                ctx.logger.info("downloading {which}: over 1 GB, only the first time", { which });
+                ctx.logger.info("downloading {which}, only the first time", { which });
                 await ask(ctx, folder, "fetch", { size: model, revision: g.weightsRevision }, g.setupMinutes);
                 answer = await listen();
               }

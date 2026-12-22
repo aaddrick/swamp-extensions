@@ -5,7 +5,7 @@
  * Arguments: what to do, its settings as JSON, and the file to write the answer to, as JSON.
  */
 export const SCRIPT = String.raw`
-import json, os, sys, threading, time, warnings
+import glob, json, os, sys, threading, time, warnings
 
 what, given, out = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
@@ -30,6 +30,29 @@ def repo(size):
     return "MuScriptor/muscriptor-" + size
 
 
+def here(size, revision):
+    """The weights file in the cache, or None. Without a revision: main's, or else the one downloaded last. The library
+    moves main before it downloads, so after a broken download main has no weights while older ones are fine."""
+    from huggingface_hub import constants, hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    try:
+        return hf_hub_download(repo(size), FILES[0], revision=revision, local_files_only=True)
+    except LocalEntryNotFoundError:
+        if revision:
+            return None
+    found = glob.glob(os.path.join(constants.HF_HUB_CACHE, "models--" + repo(size).replace("/", "--"), "snapshots", "*", FILES[0]))
+    return max(filter(os.path.exists, found), key=lambda f: os.lstat(f).st_mtime, default=None)
+
+
+def status(e):
+    """The HTTP status behind an error, if there was an answer at all: the library wraps some in 'not found locally'."""
+    while e is not None:
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        if code:
+            return code
+        e = e.__cause__ or e.__context__
+
+
 def fetch(size, revision):
     from huggingface_hub import snapshot_download
     from huggingface_hub.errors import (
@@ -42,13 +65,15 @@ def fetch(size, revision):
         sys.exit("weightsRevision %s is not one of the %s weights%s. Each size has revisions of its own, listed at "
                  "%s/commits/main: give one of those, or null for the newest"
                  % (revision, size, ": it belongs to " + whose[0] if whose else "", page))
-    except LocalEntryNotFoundError:
-        sys.exit("the %s weights aren't on this machine and Hugging Face can't be reached" % size)
-    except (GatedRepoError, RepositoryNotFoundError, HfHubHTTPError) as e:
-        if getattr(e.response, "status_code", None) not in (401, 403, 404):
-            raise
+    except (LocalEntryNotFoundError, GatedRepoError, RepositoryNotFoundError, HfHubHTTPError) as e:
+        code = status(e)
+        if code is None:
+            sys.exit("the %s weights have to be downloaded, and Hugging Face can't be reached" % size)
+        if code not in (401, 403, 404):
+            sys.exit("the %s weights have to be downloaded, and Hugging Face answered with error %s: try again later" % (size, code))
         sys.exit("Hugging Face refused the %s weights. Each size has a licence of its own to accept: do that at %s, "
-                 "sign in on this machine with 'uvx hf auth login', then try again" % (size, page))
+                 "sign in on this machine with 'uvx hf auth login', then try again. A fine-grained token also needs "
+                 "the permission to read public gated repositories" % (size, page))
     if not os.path.exists(os.path.join(path, FILES[0])):
         sys.exit("revision %s of the %s weights has no %s in it. Take a later one from %s/commits/main, or null for "
                  "the newest" % (os.path.basename(path), size, FILES[0], page))
@@ -57,7 +82,7 @@ def fetch(size, revision):
 
 
 def weights():
-    """The MuScriptor weights in Hugging Face's cache."""
+    """The MuScriptor weights in Hugging Face's cache; a revision without its weights file isn't one."""
     from huggingface_hub import scan_cache_dir
     from huggingface_hub.errors import CacheNotFound
     try:
@@ -65,7 +90,8 @@ def weights():
     except CacheNotFound:
         return []
     return [{"model": r.repo_id.removeprefix(repo("")), "revision": v.commit_hash, "bytes": v.size_on_disk, "main": "main" in v.refs}
-            for r in repos if r.repo_id.startswith(repo("")) for v in r.revisions]
+            for r in repos if r.repo_id.startswith(repo("")) for v in r.revisions
+            if any(f.file_name == FILES[0] for f in v.files)]
 
 
 def delete(revisions):
@@ -75,11 +101,8 @@ def delete(revisions):
 
 
 def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, temperature, batchSize):
-    from huggingface_hub import hf_hub_download
-    from huggingface_hub.errors import LocalEntryNotFoundError
-    try:
-        path = hf_hub_download(repo(model), FILES[0], revision=revision)
-    except LocalEntryNotFoundError:
+    path = here(model, revision)
+    if not path:
         return {"missing": True}
     import torch
     from muscriptor import NoteEndEvent, NoteStartEvent, TranscriptionModel

@@ -14,7 +14,7 @@ description: |
      https://huggingface.co/MuScriptor/muscriptor-small or
      https://huggingface.co/MuScriptor/muscriptor-large
   2. Sign in on this machine with the same account: uvx hf auth login
-  The weights then download by themselves (medium is 1.2 GB, the environment about 6 GB).
+  The weights then download by themselves (small 0.4 GB, medium 1.2 GB, large 5.5 GB; the environment is about 6 GB).
 repository: https://github.com/aaddrick/swamp-extensions
 platforms:
   - linux-x86_64
