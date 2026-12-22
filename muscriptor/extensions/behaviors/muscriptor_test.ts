@@ -2,8 +2,9 @@
 import { assert, assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
 import { parseMidi } from "npm:midi-file@1.2.4";
 import { folderName, withEnvironment } from "./_lib/environment.ts";
-import { toMidi } from "./_lib/midi.ts";
+import { HeardSchema, toMidi } from "./_lib/midi.ts";
 import { type RunTool, runTool } from "./_lib/process.ts";
+import { SCRIPT } from "./_lib/script.ts";
 import { type Ctx, GlobalArgs, methods, TranscribeArgs } from "./muscriptor.ts";
 
 const REV = "a".repeat(40), OLD = "b".repeat(40);
@@ -214,6 +215,135 @@ Deno.test("an environment someone is using is not deleted, by prune or a new ver
   });
   await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
   assertEquals((await t.folders()).length, 1);
+
+  // A set-up still going has the same lock as the environment it makes; two may use one environment at once.
+  const part = `${name}.0a-1.part`;
+  await Deno.mkdir(`${t.root}/env/${part}`);
+  await Deno.mkdir(`${t.root}/env/${name}/bin`, { recursive: true });
+  await Deno.writeTextFile(`${t.root}/env/${name}/bin/python`, "");
+  const use = (work: () => Promise<void>) => withEnvironment(`${t.root}/env`, old, opt, () => Promise.resolve(), work);
+  await use(() =>
+    use(async () => {
+      await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
+      assertEquals((await t.folders()).length, 3);
+    })
+  );
+  await t.transcribe({ again: true }); // safe leaves what a set-up left to prune
+  assertEquals((await t.folders()).includes(part), true);
+});
+
+Deno.test("install deletes nothing, whatever keepPrevious says", async () => {
+  await using t = await setup({ keepPrevious: "off" });
+  await Deno.mkdir(`${t.root}/env/muscriptor-0.3.0_20260101000000Z`, { recursive: true });
+  await t.m.install.execute({}, t.ctx);
+  assertEquals((await t.folders()).length, 2);
+  assert(!t.asked.some(([w]) => w === "delete"));
+});
+
+Deno.test("a deletion that breaks off doesn't leave something that looks like an environment", async () => {
+  await using t = await setup();
+  const name = "muscriptor-0.3.0_20260101000000Z", stuck = `${t.root}/env/${name}/stuck`;
+  await Deno.mkdir(stuck, { recursive: true });
+  await Deno.writeTextFile(`${stuck}/file`, "");
+  await Deno.chmod(stuck, 0o500); // can't be emptied
+  await assertRejects(() => t.m.prune.execute({ dryRun: false, weights: false }, t.ctx));
+  const [left] = await t.folders();
+  assert(left.startsWith(name) && left.endsWith(".part"), left);
+  await Deno.chmod(`${t.root}/env/${left}/stuck`, 0o700);
+  await t.m.prune.execute({ dryRun: false, weights: false }, t.ctx);
+  assertEquals(await t.folders(), []);
+});
+
+Deno.test("a clean-up makes no environment, though its own was deleted meanwhile", async () => {
+  await using t = await setup({ keepPrevious: "safe" });
+  const write = t.ctx.writeResource;
+  t.ctx.writeResource = async (...a) => {
+    for (const f of await t.folders()) await Deno.remove(`${t.root}/env/${f}`, { recursive: true });
+    return await write(...a);
+  };
+  assertEquals((await t.transcribe()).length, 3);
+  assertEquals([t.uv.filter((a) => a[0] === "venv").length, await t.folders()], [1, []]);
+  assertStringIncludes(t.warned.join(), "could not delete the previous version");
+});
+
+const FAKES: Record<string, string> = {
+  "torch.py": "class cuda:\n    max_memory_reserved = staticmethod(lambda: 3 * 2**20)\n",
+  "huggingface_hub/__init__.py": `import os
+def hf_hub_download(repo, name, revision=None):
+    assert os.environ["HF_HUB_OFFLINE"] == "1"
+    if "large" in repo:
+        from .errors import LocalEntryNotFoundError
+        raise LocalEntryNotFoundError()
+    return "/cache/snapshots/%s/%s" % (revision or "main-revision", name)
+`,
+  "huggingface_hub/errors.py": "class LocalEntryNotFoundError(Exception): pass\n",
+  "muscriptor.py": `import json, sys, types, warnings
+class NoteStartEvent:
+    def __init__(self, index, pitch, start_time, instrument): self.__dict__.update(locals())
+class NoteEndEvent:
+    def __init__(self, start_event_index, end_time): self.__dict__.update(locals())
+class TranscriptionModel:
+    @classmethod
+    def load_model(cls, path, device=None):
+        self = cls()
+        self._device = types.SimpleNamespace(type=device or "cuda")
+        return self
+    def _program_for_instrument(self, name): return {"voice": 52, "violin": 40}[name]
+    def transcribe(self, audio, **given):
+        print(json.dumps(given))
+        yield NoteStartEvent(1, 64, 1.0, "voice")
+        yield NoteStartEvent(2, 36, 0.5, "drums")
+        yield NoteEndEvent(2, 0.51)
+        warnings.warn("chunk 0 (seek=0.0s) did not emit EOS within 2000 tokens", RuntimeWarning)
+        warnings.warn("something else")
+        if audio != "endless": yield NoteEndEvent(1, 2.00001)
+`,
+};
+
+Deno.test("(real processes) the Python script, with stand-ins for its packages", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/huggingface_hub`);
+    for (const [name, text] of Object.entries(FAKES)) await Deno.writeTextFile(`${dir}/${name}`, text);
+    const ask = (more: Record<string, unknown>) => {
+      const given = {
+        ...{
+          audio: "a",
+          model: "medium",
+          revision: REV,
+          device: "auto",
+          instruments: ["voice"],
+          beamSize: 2,
+          cfgCoef: 1,
+        },
+        ...{ temperature: null, batchSize: 1, ...more },
+      };
+      return runTool("python3", ["-I", "-", "transcribe", JSON.stringify(given), `${dir}/out.json`], {
+        signal: new AbortController().signal,
+        timeoutMs: 20_000,
+        input: `import sys\nsys.path.insert(0, ${JSON.stringify(dir)})\n${SCRIPT}`,
+      });
+    };
+    const r = await ask({});
+    assert(r.success, r.stderr);
+    const { loadSec: _, transcribeSec: __, ...heard } = HeardSchema.parse(
+      JSON.parse(await Deno.readTextFile(`${dir}/out.json`)),
+    );
+    assertEquals(heard, {
+      ...{ revision: REV, device: "cuda", cutShort: 1, peakGpuMb: 3, programs: { voice: 52 } },
+      ...{ notes: [[64, 1, 2, "voice"]], drums: [[36, 0.5]] },
+    });
+    assertEquals(JSON.parse(r.stdout), {
+      ...{ instruments: ["voice"], beam_size: 2, cfg_coef: 1, batch_size: 1 },
+      ...{ prelude_forcing: true, use_sampling: false, temperature: 1 },
+    });
+    assertStringIncludes((await ask({ audio: "endless" })).stderr, "1 notes never ended");
+    assertStringIncludes((await ask({ model: "large" })).stderr, "run install first");
+    const sampled = JSON.parse((await ask({ temperature: 0.5, batchSize: 4 })).stdout);
+    assertEquals([sampled.prelude_forcing, sampled.use_sampling, sampled.temperature], [false, true, 0.5]);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
 
 Deno.test("many set-ups of one version at once: the first environment stays, whoever finishes later", async () => {

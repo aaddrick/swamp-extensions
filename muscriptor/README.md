@@ -62,7 +62,8 @@ globalArguments:
 ## Another version
 
 Set `version`, and `packagesBefore` to a moment after its release. The next `transcribe` makes a new environment beside
-the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again.
+the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again. `cutShort` goes by the
+text of a warning in MuScriptor ("did not emit EOS"): look whether a new version still says that.
 
 What happens to the previous one is up to `keepPrevious`:
 
@@ -90,7 +91,8 @@ swamp behavior run muscriptor prune --input dryRun:json=false --input weights:js
 - Only `install` and a missing environment go online. The model runs with Hugging Face's library in offline mode.
 - It runs two programs, never through a shell: `uv`, and the Python of the environment uv made. They see only the
   variables listed in `_lib/process.ts`. `version` and `packagesBefore` are checked before they reach uv.
-- If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder, which `prune` deletes.
+- If swamp is killed, the model stops too. A set-up that was killed leaves a `.part` folder,
+  which `prune` deletes; uv may still be downloading into it for a while, so check that it is gone first.
 - `forget {names}` deletes transcriptions.
 - With `weightsRevision: null`, weights that `install` fetched later are used for new audio; audio already heard needs `again`.
 - A note still sounding where the audio ends counts as 10 ms long, and so is left out. Don't cut a clip in the middle of one.

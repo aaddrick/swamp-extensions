@@ -232,7 +232,11 @@ export function methods(run: RunTool = runTool) {
     const root = rootOf(ctx), environments: string[] = [], inUse: string[] = [];
     for (const name of await others(root, wanted, opt.unfinished)) {
       const free = await ifUnused(root, name, async () => {
-        if (!opt.dryRun) await Deno.remove(`${root}/${name}`, { recursive: true });
+        if (opt.dryRun) return;
+        // Out of its name first: a deletion broken off halfway must not pass for a finished environment.
+        const going = name.endsWith(".part") ? name : `${name}.${crypto.randomUUID()}.part`;
+        if (going !== name) await Deno.rename(`${root}/${name}`, `${root}/${going}`);
+        await Deno.remove(`${root}/${going}`, { recursive: true });
       });
       (free ? environments : inUse).push(name);
     }
@@ -245,6 +249,10 @@ export function methods(run: RunTool = runTool) {
     if (!dryRun && weights.length) await ask(ctx, folder, "delete", { revisions: weights.map((w) => w.revision) }, 5);
     return weights;
   }
+
+  /** For a deletion: it is no reason to make an environment. */
+  const missing = () =>
+    Promise.reject(new Error("deleting weights needs the environment, which isn't there: run install first"));
 
   /** Record what was deleted, if anything was. */
   async function pruned(
@@ -434,7 +442,7 @@ export function methods(run: RunTool = runTool) {
           const unused = (all: Weights[]) =>
             all.filter((w) => w.model === model && w.revision !== notes!.used.weightsRevision);
           try {
-            const weights = await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, false, unused));
+            const weights = await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, false, unused), missing);
             const gone = await clear(ctx, g, { dryRun: false, unfinished: false });
             handles.push(...await pruned(ctx, g, false, { ...gone, weights }));
           } catch (e) {
@@ -468,8 +476,6 @@ export function methods(run: RunTool = runTool) {
           }
           return all.filter((w) => w !== kept);
         };
-        const missing = () =>
-          Promise.reject(new Error("deleting weights needs the environment, which isn't there: run install first"));
         const weights = args.weights
           ? await inEnvironment(ctx, g, (folder) => clearWeights(ctx, folder, args.dryRun, unused), missing)
           : [];

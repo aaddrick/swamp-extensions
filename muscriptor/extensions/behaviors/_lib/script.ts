@@ -79,6 +79,7 @@ def transcribe(audio, model, revision, device, instruments, beamSize, cfgCoef, t
     loaded = TranscriptionModel.load_model(path, device=None if device == "auto" else device)
     # Not public, and needed at the end: a version without them should fail before the long part.
     used, program = loaded._device.type, loaded._program_for_instrument
+    program("voice")
     ready = time.monotonic()
     raw, held = [], {}
     for ev in loaded.transcribe(
