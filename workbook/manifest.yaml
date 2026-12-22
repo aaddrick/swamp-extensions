@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@aaddrick/workbook"
-version: "2026.12.22.2"
+version: "2026.12.22.1"
 license: MIT
 description: >-
   A project's workbook as swamp records: an ordered task list, a handover and a flowchart, with a
@@ -10,6 +10,7 @@ repository: https://github.com/aaddrick/swamp-extensions
 additionalFiles:
   - README.md
   - LICENSE
+  - page/THIRD-PARTY-LICENSES.txt
 binaries: # the built page, which `install` copies into a repo
   - page/dist/index.html
   - page/dist/assets/page.js

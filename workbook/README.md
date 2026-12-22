@@ -10,7 +10,7 @@ nobody spends time or tokens on editing a website.
 In the root of the repo:
 
 ```bash
-swamp extension source add <this folder> --only behaviors,reports    # brings the skill too
+swamp extension pull @aaddrick/workbook    # brings the skill too
 swamp behavior create @aaddrick/workbook workbook
 swamp behavior run workbook setup --input folders:json='["docs/decisions"]'
 swamp behavior run workbook install --input title="Acme shop: tasks, flowchart, handover, decisions" \
@@ -18,8 +18,8 @@ swamp behavior run workbook install --input title="Acme shop: tasks, flowchart, 
 swamp app approve @aaddrick/<repo>-workbook     # a person, not an agent; asks first
 ```
 
-The package isn't in the swamp registry yet. Once it is, `swamp extension pull @aaddrick/workbook`
-takes the place of the first line.
+To work on the workbook itself, load it from a checkout in place of the first line:
+`swamp extension source add <this folder> --only behaviors,reports`.
 
 - **The skill** lands in the repo's skills folder (`.claude/skills/workbook`) with the first command.
 - **`setup`** makes three sections (next, waiting, later) and the tabs: tasks, flowchart, handover, one
@@ -34,8 +34,9 @@ takes the place of the first line.
 - **With a running `swamp serve`**: restart it after the first command, and give the others
   `--server <address>`. The page needs serve with its dashboard on (`--dashboard`).
 - **Add to CLAUDE.md yourself**, outside the Workbook part, what "done" and "proven" mean in the project.
-- **Commit** `extensions/apps/`, the skill, `models/` and CLAUDE.md. A local source's path is in
-  `.swamp-sources.yaml`, which swamp keeps out of git: a fresh checkout needs the first command again.
+- **Commit** `extensions/apps/`, the skill, `models/`, CLAUDE.md and swamp's lockfile. A fresh checkout
+  gets the package back with `swamp extension install`. The path of a local source is in
+  `.swamp-sources.yaml`, which swamp keeps out of git, so it has to be added again.
 
 ## What is stored
 
@@ -77,9 +78,11 @@ swamp behavior run workbook restore --stdin --literal-inputs < workbook.json
 | The page, a swamp app | `page` | build it (below), commit `dist/`, run `install` in each repo |
 | The skill | `.claude/skills/workbook` | in each repo `swamp extension source rm <this folder>` and `add` it again: swamp never overwrites a skill that is there |
 
+- In a repo that pulled the package, `swamp extension update @aaddrick/workbook` comes first.
 - `install` without inputs writes everything again and keeps what the repo chose. When `files` changes,
   a person approves the page again; until then it is off.
 - The page's source isn't in `extensions/apps`, or every repo would also list it without a title of its own.
+- The page contains other people's code: after adding a dependency, run `page/licenses.mjs` again.
 - `manifest.yaml` names every file of the built page, so the build gives them fixed names.
 
 ```bash

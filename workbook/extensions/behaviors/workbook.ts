@@ -48,6 +48,7 @@ const TaskSchema = z.object({
   changedAt: z.string(),
   doneAt: z.string().nullable(),
 });
+/** One task, open or finished. */
 export type Task = z.infer<typeof TaskSchema>;
 
 const HandoverSchema = z.object({ text: z.string().min(1), writtenAt: z.string() });
@@ -68,6 +69,7 @@ const BoxSchema = z.object({
   })).describe("the boxes it leads to"),
   changedAt: z.string(),
 });
+/** One box of the flowchart. */
 export type Box = z.infer<typeof BoxSchema>;
 
 const ViewSchema = z.object({
@@ -84,6 +86,7 @@ const ViewSchema = z.object({
   folder: z.string().describe("files: this folder, e.g. docs/decisions"),
   changedAt: z.string(),
 });
+/** One tab of the page. */
 export type View = z.infer<typeof ViewSchema>;
 
 const OpenSchema = z.object({
@@ -408,6 +411,7 @@ async function setBoxes(ctx: C, wanted: z.infer<typeof OneBox>[]) {
   return { dataHandles };
 }
 
+/** The workbook behavior: every method and what it stores. */
 export const behavior = {
   type: "@aaddrick/workbook",
   version: "2026.12.22.2",

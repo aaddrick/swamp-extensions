@@ -33,6 +33,7 @@ export function page(open: Open, bodies: Record<number, string>, handover: strin
   return out.join("\n") + "\n";
 }
 
+/** Tasks and handover as one page of markdown, made again by every change. */
 export const report = {
   name: "@aaddrick/workbook",
   description: "The open tasks in order with their text, then the handover",
