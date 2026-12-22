@@ -1,6 +1,6 @@
 ---
 name: workbook
-description: Read and change this project's workbook (task list, handover, flowchart, and the tabs of its page), which lives in swamp. Use at the start and end of a session, when a piece of work is finished, and whenever asked what is next, what is blocked, or to change a task, the flowchart or the workbook's page.
+description: Read and change this project's workbook (task list, handover, flowchart, and the tabs of its page), which lives in swamp. Use at the start and end of a session, when a piece of work is finished, and whenever asked what is next, what is blocked, or to change a task, the flowchart or the workbook's page. Not for spreadsheets or Excel workbooks.
 ---
 
 # The workbook: tasks, handover, flowchart, tabs
@@ -23,28 +23,38 @@ waits for task 18.
 
 ## Change
 
-Set these first; every command below uses them. With a server address in CLAUDE.md, `W` also
-gets `--server <address>`:
+Start every shell call that changes something with this line (a new call forgets it). With a
+server address in CLAUDE.md, add `--server <address>` before `--literal-inputs`:
 
 ```bash
-R="swamp behavior run workbook"; W="--literal-inputs"
+wb() { swamp behavior run workbook "$@" --literal-inputs; }
 ```
 
+In PowerShell 7 it is `function wb { swamp behavior run workbook @args --literal-inputs }`, and
+`Get-Content new.json | wb handover --stdin` takes the place of `< new.json`.
+
 ```bash
-$R add --input title="…" --input body="…" --input section=next --input after:json='[18]' $W
-$R edit --input id=45 --input oldText="…" --input newText="…" $W    # one piece; or title, body, group, after
-$R move --input id=45 --input before=42 $W                          # or --input section=later: to its end
-$R done --input id=45 $W                                            # `reopen` undoes it
-$R handover --input oldText="…" --input newText="…" $W
-$R handover --stdin $W < new.json                                   # {"text": "…"}: all of it
+wb add --input title="…" --input body="…" --input section=next --input after:json='[18]'
+wb edit --input id=45 --input oldText="…" --input newText="…"    # one piece; or title, body, group, after
+wb move --input id=45 --input before=42                          # or --input section=later: to its end
+wb done --input id=45                                            # `reopen` undoes it
+wb handover --input oldText="…" --input newText="…"
+wb handover --stdin < new.json                                   # {"text": "…"}: all of it
+```
+
+`wb removeTask --input id=45` deletes a task and its history: only for one that should never have
+been there. An earlier text of a task, box, tab or the handover, oldest first:
+
+```bash
+swamp data query 'modelName == "workbook" && name == "task-45" && version >= 0' --select '{"version": version, "text": attributes.body}' --json
 ```
 
 ### Sections of the task list
 
 ```bash
 swamp data query 'modelName == "workbook" && specName == "section"' --select '{"id": attributes.id, "note": attributes.note}'
-$R section --input id=small --input title="Small" --input note="any time" --input before=later $W
-$R removeSection --input id=small $W    # only without tasks
+wb section --input id=small --input title="Small" --input note="any time" --input before=later
+wb removeSection --input id=small    # only without tasks
 ```
 
 ### The flowchart, when a piece is built or changed
@@ -52,10 +62,10 @@ $R removeSection --input id=small $W    # only without tasks
 ```bash
 swamp data query 'modelName == "workbook" && specName == "box"' --select '{"id": attributes.id, "title": attributes.title, "built": attributes.built}'
 swamp data query 'modelName == "workbook" && name == "box-render"' --select attributes.text
-$R box --input id=render --input built:json=true --input note="Proven 2026-12-22" $W                 # only what is given changes
-$R box --input id=new-step --input title="New step (name)" --input below=render --input text="…" $W  # a new one; lower rows move down
-$R box --input id=render --input to:json='[{"id":"new-step","label":"result"}]' $W                   # all its arrows; "back":true is dashed
-$R removeBox --input id=new-step $W
+wb box --input id=render --input built:json=true --input note="Proven 2026-12-22"                 # only what is given changes
+wb box --input id=new-step --input title="New step (name)" --input below=render --input text="…"  # a new one; lower rows move down
+wb box --input id=render --input to:json='[{"id":"new-step","label":"result"}]'                   # all its arrows; "back":true is dashed
+wb removeBox --input id=new-step
 ```
 
 `tasks:json='[18]'` links a box to its tasks.
@@ -63,8 +73,8 @@ $R removeBox --input id=new-step $W
 ### The page's tabs
 
 ```bash
-$R view --input id=notes --input title=Notes --input layout=files --input folder=docs/notes --input before=handover $W
-$R removeView --input id=notes $W      # what it showed stays
+wb view --input id=notes --input title=Notes --input layout=files --input folder=docs/notes --input before=handover
+wb removeView --input id=notes      # what it showed stays
 ```
 
 Layouts: `list` (tasks; `sections` limits which), `flow` (the boxes), `text` (its own `text`, and

@@ -46,7 +46,7 @@ export const report = {
     };
     const open: Open = await get("open") ?? { sections: [], tasks: [] };
     const bodies: Record<number, string> = {};
-    for (const t of open.tasks) bodies[t.id] = ((await get(`task-${t.id}`)) as Task).body;
+    for (const t of open.tasks) bodies[t.id] = ((await get(`task-${t.id}`)) as Task | null)?.body ?? "";
     return { markdown: page(open, bodies, (await get("handover"))?.text ?? null), json: open };
   },
 };

@@ -113,7 +113,9 @@ const Swap = {
   oldText: z.string().min(1).optional().describe("replace this, which must occur exactly once"),
   newText: z.string().optional().describe("with this"),
 };
-const seen = z.string().optional().describe("the time of the version you read; refused if it changed since");
+const seen = z.string().optional().describe(
+  "the time of the version you read, empty if there was none; refused if it changed since",
+);
 const Edit = z.object({
   id: Id,
   title: TaskSchema.shape.title.optional(),
@@ -160,6 +162,7 @@ const Everything = z.object({
 });
 const InstalledSchema = z.object({
   name: Slug,
+  collective: Slug.default("aaddrick").describe("installs from before this field had the page under @aaddrick"),
   title: z.string().min(1).max(100),
   files: z.array(z.string()),
   server: z.string(),
@@ -171,18 +174,25 @@ const Install = z.object({
     "what swamp's app menu shows, so name the project and what is in the workbook; needed the first time",
   ),
   name: Slug.optional().describe("the project's short name; its folder's name if left out"),
-  files: z.array(z.string()).optional().describe("which files the page may read, e.g. docs/**/*.md; none if left out"),
-  server: z.string().regex(/^(ws|http)s?:\/\/[^\s"'`]+$/).optional().describe(
-    "the address of the repo's swamp serve, if it has one",
+  collective: Slug.optional().describe("the page is called @<collective>/<name>-workbook; `local` if left out"),
+  files: z.array(
+    z.string().regex(/^[^/\\[\]{}!][^\\[\]{}!]*$/, "a path from the repo's root, with only * ? and ** as wildcards")
+      .refine((f) => !f.split("/").some((p) => p === "" || p === "." || p === ".."), "no empty, . or .. parts"),
+  ).max(50).optional().describe("which files the page may read, e.g. docs/**/*.md; none if left out"),
+  server: z.string().regex(/^(ws|http)s?:\/\/[\w.:/[\]-]+$/).or(z.literal("")).optional().describe(
+    "the address of the repo's swamp serve, if it has one; empty to forget it",
   ),
 });
 const PAGE = ["index.html", "assets/page.js", "assets/page.css"];
 const [BEGIN, END] = ["<!-- BEGIN workbook", "<!-- END workbook -->"];
+const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const appName = (w: { collective: string; name: string }) => `@${w.collective}/${w.name}-workbook`;
 
 /** The page's app.yaml in a repo. A copy per repo, since swamp's menu shows only its title and name. */
 const appYaml = (w: z.infer<typeof InstalledSchema>, behavior: string) =>
   `# Written by \`${behavior} install\`: run that again instead of editing this.
-name: ${JSON.stringify(`@aaddrick/${w.name}-workbook`)}
+name: ${JSON.stringify(appName(w))}
 title: ${JSON.stringify(w.title)}
 entry: dist/index.html
 bridge: 1
@@ -206,6 +216,8 @@ This project's tasks, handover and flowchart are records of swamp behavior \`${b
 - At the start of a session, read the open tasks and the handover:
   \`swamp data query 'modelName == "${behavior}" && name == "open"' --select attributes.list\`
   \`swamp data query 'modelName == "${behavior}" && name == "handover"' --select attributes.text\`
+  If there is no record \`open\` at all, this checkout doesn't have the workbook's data, which isn't
+  in git: ask, and don't start a new one.
 - Change them with the commands in the \`workbook\` skill${
     w.server && `, with \`--server ${w.server}\``
   }. Keep them up to
@@ -214,16 +226,21 @@ This project's tasks, handover and flowchart are records of swamp behavior \`${b
 - People read and change the same records on the page: ${w.page}
 ${END}`;
 
-/** The text with the block in place of an earlier one, or at the end. */
+/**
+ * The text with the block in place of an earlier one, or at the end. Only whole lines count as
+ * the block's first and last, so that a text that mentions them is left alone.
+ */
 export function withGuide(text: string, block: string): string {
-  const i = text.indexOf(BEGIN), j = text.indexOf(END);
-  if (i < 0 && j < 0) return `${text.trimEnd()}${text.trim() ? "\n\n" : ""}${block}\n`;
-  if (i < 0 || j < i) {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n", own = block.replaceAll("\n", eol);
+  const starts = [...text.matchAll(/^<!-- BEGIN workbook: written by .*-->\r?$/gm)];
+  const ends = [...text.matchAll(/^<!-- END workbook -->\r?$/gm)];
+  if (!starts.length && !ends.length) return `${text.trimEnd()}${text.trim() ? eol + eol : ""}${own}${eol}`;
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].index < starts[0].index) {
     throw new Error(
-      "the workbook block has lost its first or last line: remove what is left of it and run install again",
+      "the lines that begin and end the Workbook part should be there once each: remove what is left of it and run install again",
     );
   }
-  return text.slice(0, i) + block + text.slice(j + END.length);
+  return text.slice(0, starts[0].index) + own + text.slice(ends[0].index + END.length);
 }
 
 const BySlug = z.object({ id: Slug });
@@ -240,7 +257,9 @@ function changed(was: string, whole: string | undefined, oldText?: string, newTe
 }
 
 function fresh(what: string, seen: string | undefined, now: string | undefined) {
-  if (seen !== undefined && seen !== now) throw new Error(`${what} was changed since you read it: read it again`);
+  if (seen !== undefined && seen !== (now ?? "")) {
+    throw new Error(`${what} was changed since you read it: read it again`);
+  }
 }
 
 const all = async <T>(ctx: C, spec: string, schema: z.ZodType<T>) =>
@@ -257,12 +276,23 @@ function find(tasks: Task[], id: number): Task {
   return t;
 }
 
-/** The order that puts something just before another, among the others. */
-function before(items: { id: string; order: number }[], id: string, next: string, what: string): number {
-  const to = items.find((o) => o.id === next && o.id !== id);
-  if (!to) throw new Error(`there is no other ${what} ${next}`);
-  const lower = items.filter((o) => o.id !== id && o.order < to.order).map((o) => o.order);
-  return ((lower.length ? Math.max(...lower) : to.order - 2) + to.order) / 2;
+/**
+ * Puts `item` just before another one and gives back what has to be written: usually only
+ * `item`, halfway between its neighbours. Halving can't go on forever: once there is no room
+ * left, all of them get whole numbers again.
+ */
+function putBefore<T extends { id: string | number; order: number }>(
+  all: T[],
+  item: T,
+  next: T["id"],
+  what: string,
+): T[] {
+  const others = all.filter((o) => o.id !== item.id).sort(byOrder);
+  const i = others.findIndex((o) => o.id === next);
+  if (i < 0) throw new Error(`there is no other ${what} ${next}`);
+  const above = i ? others[i - 1].order : others[i].order - 2, order = (above + others[i].order) / 2;
+  if (order - above > 1e-6) return [{ ...item, order }];
+  return others.toSpliced(i, 0, item).map((o, n) => ({ ...o, order: n + 1 }));
 }
 
 /** Checks what tasks come after, writes the changed ones, then the list. */
@@ -307,14 +337,30 @@ async function save(ctx: C, tasks: Task[], ids: number[], sections?: Section[]) 
       tasks: open,
     }),
   );
+  ctx.logger.info("Wrote {tasks} tasks; {open} are open", { tasks: ids.length, open: open.length });
   return { dataHandles };
 }
 
 async function change(ctx: C, id: number, how: (t: Task, all: Task[]) => Partial<Task>) {
   const tasks = await read(ctx);
   const t = find(tasks, id);
-  Object.assign(t, how(t, tasks), { changedAt: new Date().toISOString() });
+  const now = how(t, tasks);
+  // Only its place: that doesn't outdate what someone read.
+  Object.assign(t, now, "order" in now ? {} : { changedAt: new Date().toISOString() });
   return save(ctx, tasks, [id]);
+}
+
+async function moveBefore(ctx: C, id: number, before: number) {
+  const tasks = await read(ctx);
+  const next = find(tasks, before);
+  if (next.doneAt) throw new Error(`task ${before} is finished`);
+  const t = { ...find(tasks, id) }, open = tasks.filter((o) => o.section === next.section && !o.doneAt && o.id !== id);
+  const above = open.sort(byOrder)[open.indexOf(next) - 1];
+  // Between two groups it stays with its own.
+  if (t.section !== next.section || above?.group !== t.group) t.group = next.group;
+  t.section = next.section;
+  const write = putBefore(tasks.filter((o) => o.section === next.section), t, before, "task");
+  return save(ctx, tasks.map((o) => write.find((n) => n.id === o.id) ?? o), write.map((o) => o.id));
 }
 
 async function addAll(ctx: C, wanted: z.infer<typeof NewMany>["tasks"]) {
@@ -340,6 +386,17 @@ async function addAll(ctx: C, wanted: z.infer<typeof NewMany>["tasks"]) {
   return save(ctx, tasks, ids, sections);
 }
 
+/** One box to a place, and arrows only to boxes that are there. */
+function checkBoxes(boxes: Box[]) {
+  const places = new Map<string, string>(), ids = new Set(boxes.map((b) => b.id));
+  for (const b of boxes) {
+    const place = `column ${b.column}, row ${b.row}`, other = places.get(place);
+    if (other) throw new Error(`${b.id} and ${other} would both be at ${place}`);
+    places.set(place, b.id);
+    for (const t of b.to) if (!ids.has(t.id)) throw new Error(`${b.id} leads to ${t.id}, which isn't there`);
+  }
+}
+
 async function fill(ctx: C, w: z.infer<typeof Everything>) {
   for (
     const [spec, schema] of [["section", SectionSchema], ["task", TaskSchema], ["box", BoxSchema], [
@@ -352,13 +409,16 @@ async function fill(ctx: C, w: z.infer<typeof Everything>) {
     }
   }
   if (await ctx.readResource("handover")) throw new Error("this workbook isn't empty: it has a handover");
-  for (const v of w.views) {
-    if (w.views.filter((o) => o.id === v.id).length > 1) throw new Error(`two tabs would be called ${v.id}`);
+  for (
+    const [what, items] of [["tabs", w.views], ["boxes", w.boxes], ["sections", w.sections], [
+      "tasks",
+      w.tasks,
+    ]] as const
+  ) {
+    const ids = items.map((o) => o.id), twice = ids.find((id, i) => ids.indexOf(id) !== i);
+    if (twice !== undefined) throw new Error(`two ${what} would be called ${twice}`);
   }
-  const ids = new Set(w.boxes.map((b) => b.id));
-  for (const b of w.boxes) {
-    for (const t of b.to) if (!ids.has(t.id)) throw new Error(`${b.id} leads to ${t.id}, which isn't there`);
-  }
+  checkBoxes(w.boxes);
   // The tasks first: they are what can be refused.
   const { dataHandles } = await save(ctx, w.tasks, w.tasks.map((t) => t.id), [...w.sections].sort(byOrder));
   for (const s of w.sections) dataHandles.push(await ctx.writeResource("section", `section-${s.id}`, s));
@@ -399,15 +459,10 @@ async function setBoxes(ctx: C, wanted: z.infer<typeof OneBox>[]) {
     }
     boxes.set(b.id, b), write.add(b.id);
   }
-  const places = new Map<string, string>();
-  for (const b of boxes.values()) {
-    const place = `column ${b.column}, row ${b.row}`, other = places.get(place);
-    if (other) throw new Error(`${b.id} and ${other} would both be at ${place}`);
-    places.set(place, b.id);
-    for (const t of b.to) if (!boxes.has(t.id)) throw new Error(`${b.id} leads to ${t.id}, which isn't there`);
-  }
+  checkBoxes([...boxes.values()]);
   const dataHandles = [];
   for (const id of write) dataHandles.push(await ctx.writeResource("box", `box-${id}`, boxes.get(id)!));
+  ctx.logger.info("Wrote boxes {ids}", { ids: [...write].join(", ") });
   return { dataHandles };
 }
 
@@ -480,37 +535,64 @@ export const behavior = {
             "give a title the first time: it is all swamp's app menu shows, so name the project and what is in it",
           );
         }
-        const name = Slug.parse(
-          args.name ?? was?.name ?? folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
-        );
+        const name = args.name ?? was?.name ?? folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        if (!name) throw new Error(`"${folder}" gives no name of plain letters and digits: give one with name`);
         const server = args.server ?? was?.server ?? "";
+        const collective = args.collective ?? was?.collective ?? (was ? "aaddrick" : "local");
         const w = {
           name,
+          collective,
           title,
           server,
           files: args.files ?? was?.files ?? [],
           installedAt: new Date().toISOString(),
-          page: `${server.replace(/^ws/, "http").replace(/\/$/, "")}/apps/@aaddrick/${name}-workbook`,
+          page: `${server.replace(/^ws/, "http").replace(/\/$/, "")}/apps/${appName({ collective, name })}`,
         };
         const exists = (path: string) => Deno.stat(path).then(() => true, () => false);
         const at = (path: string) => `${ctx.repoDir}/${path}`;
         const doc = await exists(at("CLAUDE.md")) || !await exists(at("AGENTS.md")) ? "CLAUDE.md" : "AGENTS.md";
         // Everything that can go wrong comes before the first write.
-        const text = withGuide(
-          await exists(at(doc)) ? await Deno.readTextFile(at(doc)) : "",
-          guide(w, ctx.definition.name),
-        );
+        const me = ctx.definition.name, folderOf = (n: string) => `extensions/apps/${n}-workbook`;
+        let mine = "";
+        if (await exists(at(doc))) {
+          try {
+            mine = DECODER.decode(await Deno.readFile(at(doc)));
+          } catch {
+            throw new Error(`${doc} isn't UTF-8 text, and writing to it would damage it: convert it first`);
+          }
+        }
+        const app = at(folderOf(name));
+        const yaml = await exists(`${app}/app.yaml`) ? await Deno.readTextFile(`${app}/app.yaml`) : "";
+        for (
+          const [where, other] of [
+            [doc, mine.match(/^<!-- BEGIN workbook: written by `(.+) install`/m)?.[1]],
+            [folderOf(name), yaml.match(/^ {2}- behavior: "(.+)"$/m)?.[1]],
+          ]
+        ) {
+          if (other && other !== me) {
+            throw new Error(
+              `${where} belongs to workbook ${other}, and a repo has room for one: to replace it, remove its Workbook part from ${doc} and the folder ${
+                folderOf(name)
+              }`,
+            );
+          }
+        }
+        const text = withGuide(mine, guide(w, me));
         const page = await Promise.all(PAGE.map((f) => Deno.readFile(ctx.extensionFile(`page/dist/${f}`))));
-        const app = at(`extensions/apps/${name}-workbook`);
         await Deno.mkdir(`${app}/dist/assets`, { recursive: true });
         for (const [i, f] of PAGE.entries()) await Deno.writeFile(`${app}/dist/${f}`, page[i]);
-        await Deno.writeTextFile(`${app}/app.yaml`, appYaml(w, ctx.definition.name));
+        await Deno.writeTextFile(`${app}/app.yaml`, appYaml(w, me));
         await Deno.writeTextFile(at(doc), text);
-        ctx.logger.info(
-          `Written: extensions/apps/${name}-workbook and the Workbook part of ${doc}. The owner enables the page: swamp app approve @aaddrick/${name}-workbook${
-            server && ` --server ${server}`
-          }`,
-        );
+        ctx.logger.info("Wrote {app} and the Workbook part of {doc}. A person enables the page: {approve}", {
+          app: folderOf(name),
+          doc,
+          approve: `swamp app approve ${appName(w)}${server && ` --server ${server}`}`,
+        });
+        if (was && was.name !== name) {
+          ctx.logger.info("The page under the old name is still in {old}: delete it", {
+            old: folderOf(was.name),
+          });
+        }
         return { dataHandles: [await ctx.writeResource("installed", "installed", w)] };
       },
     },
@@ -525,7 +607,8 @@ export const behavior = {
           { text: "", sections: [], handover: false, file: "", folder: "", order: 0, changedAt, ...v }
         );
         const name = (path: string) => path.replace(/\/+$/, "").replace(/^.*\//, "").replace(/\.md$/, "");
-        const slug = (path: string) => name(path).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const slug = (path: string, i: number) =>
+          name(path).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `documents-${i + 1}`;
         const titled = (path: string) =>
           (name(path)[0] ?? "").toUpperCase() + name(path).slice(1).replace(/[-_]+/g, " ");
         const views = [
@@ -537,8 +620,8 @@ export const behavior = {
             text: "A solid box is built and proven. A dashed one isn't yet.",
           }),
           tab({ id: "handover", title: "Handover", layout: "text", handover: true }),
-          ...folders.map((folder) => tab({ id: slug(folder), title: titled(folder), layout: "files", folder })),
-          ...(file ? [tab({ id: slug(file), title: titled(file), layout: "text", file })] : []),
+          ...folders.map((folder, i) => tab({ id: slug(folder, i), title: titled(folder), layout: "files", folder })),
+          ...(file ? [tab({ id: slug(file, folders.length), title: titled(file), layout: "text", file })] : []),
         ].map((v, i) => ({ ...v, order: i + 1 }));
         return fill(ctx, {
           sections: [
@@ -572,15 +655,12 @@ export const behavior = {
           ...was,
           ...w,
         };
-        if (next) s.order = before(sections, s.id, next, "section");
-        const handle = await ctx.writeResource("section", `section-${s.id}`, s);
-        const { dataHandles } = await save(
-          ctx,
-          await read(ctx),
-          [],
-          [...sections.filter((o) => o.id !== s.id), s].sort(byOrder),
-        );
-        return { dataHandles: [handle, ...dataHandles] };
+        const write = next ? putBefore(sections, s, next, "section") : [s];
+        const tasks = await read(ctx), handles = [];
+        for (const o of write) handles.push(await ctx.writeResource("section", `section-${o.id}`, o));
+        const kept = sections.filter((o) => !write.some((n) => n.id === o.id));
+        const { dataHandles } = await save(ctx, tasks, [], [...kept, ...write].sort(byOrder));
+        return { dataHandles: [...handles, ...dataHandles] };
       },
     },
     removeSection: {
@@ -624,28 +704,43 @@ export const behavior = {
           throw new Error("give before or section, one of them");
         }
         if (args.before === args.id) throw new Error("a task can't go before itself");
-        return change(ctx, args.id, (t, all) => {
-          if (args.section) return { section: args.section, order: last(all, args.section) + 1 };
-          const next = find(all, args.before!);
-          if (next.doneAt) throw new Error(`task ${next.id} is finished`);
-          const lower = all.filter((o) => o !== t && o.section === next.section && o.order < next.order).map((o) =>
-            o.order
-          );
-          const prev = lower.length ? Math.max(...lower) : next.order - 2;
-          return { section: next.section, group: next.group, order: (prev + next.order) / 2 };
-        });
+        if (args.section) {
+          const section = args.section;
+          return change(ctx, args.id, (_t, all) => ({ section, order: last(all, section) + 1 }));
+        }
+        return moveBefore(ctx, args.id, args.before!);
       },
     },
     done: {
       description: "Finish a task: it leaves the list, and tasks that waited for it can start",
       arguments: One,
       execute: (args: z.infer<typeof One>, ctx: C) =>
-        change(ctx, args.id, () => ({ doneAt: new Date().toISOString() })),
+        change(ctx, args.id, (t) => ({ doneAt: t.doneAt ?? new Date().toISOString() })),
     },
     reopen: {
       description: "Put a finished task back where it was",
       arguments: One,
       execute: (args: z.infer<typeof One>, ctx: C) => change(ctx, args.id, () => ({ doneAt: null })),
+    },
+    removeTask: {
+      description:
+        "Delete a task and its earlier versions, for one that should never have been there; `done` is for finished ones",
+      arguments: One,
+      execute: async (args: z.infer<typeof One>, ctx: C) => {
+        const tasks = await read(ctx), boxes = await all(ctx, "box", BoxSchema), changedAt = new Date().toISOString();
+        find(tasks, args.id);
+        const rest = tasks.filter((t) => t.id !== args.id);
+        const waited = rest.filter((t) => t.after.includes(args.id));
+        for (const t of waited) Object.assign(t, { after: t.after.filter((a) => a !== args.id), changedAt });
+        const { dataHandles } = await save(ctx, rest, waited.map((t) => t.id));
+        for (const b of boxes.filter((b) => b.tasks.includes(args.id))) {
+          const tasks = b.tasks.filter((t) => t !== args.id);
+          dataHandles.push(await ctx.writeResource("box", `box-${b.id}`, { ...b, tasks, changedAt }));
+        }
+        await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `task-${args.id}`);
+        ctx.logger.info("Removed task {id}", { id: args.id });
+        return { dataHandles };
+      },
     },
     handover: {
       description: "Overwrite the handover, or replace one piece of it",
@@ -686,6 +781,7 @@ export const behavior = {
           }
         }
         await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `box-${args.id}`);
+        ctx.logger.info("Removed box {id}", { id: args.id });
         return { dataHandles };
       },
     },
@@ -699,6 +795,12 @@ export const behavior = {
         if (!was && !(w.title && w.layout)) {
           throw new Error(`there is no tab ${w.id}; a new one needs a title and a layout`);
         }
+        if (w.sections?.length) {
+          const there = (await readSections(ctx)).map((s) => s.id), no = w.sections.find((s) => !there.includes(s));
+          if (no) throw new Error(`there is no section ${no}; there are: ${there.join(", ")}`);
+        }
+        // A tab's text and its place are changed apart: moving it doesn't outdate what someone read.
+        const moved = was && Object.keys(w).length === 1 && oldText === undefined && newText === undefined;
         const v: View = {
           title: "",
           layout: "text",
@@ -710,10 +812,14 @@ export const behavior = {
           ...was,
           ...w,
           text: changed(was?.text ?? "", w.text, oldText, newText),
-          changedAt: new Date().toISOString(),
+          changedAt: moved ? was.changedAt : new Date().toISOString(),
         };
-        if (next) v.order = before(views, v.id, next, "tab");
-        return { dataHandles: [await ctx.writeResource("view", `view-${v.id}`, v)] };
+        const dataHandles = [];
+        for (const o of next ? putBefore(views, v, next, "tab") : [v]) {
+          dataHandles.push(await ctx.writeResource("view", `view-${o.id}`, o));
+        }
+        ctx.logger.info("Wrote tab {id}", { id: v.id });
+        return { dataHandles };
       },
     },
     removeView: {
@@ -724,6 +830,7 @@ export const behavior = {
           throw new Error(`there is no tab ${args.id}`);
         }
         await ctx.dataRepository.delete(ctx.modelType, ctx.modelId, `view-${args.id}`);
+        ctx.logger.info("Removed tab {id}", { id: args.id });
         return { dataHandles: [] };
       },
     },

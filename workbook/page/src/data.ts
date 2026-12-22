@@ -43,13 +43,14 @@ export function planOf(rows: Row[]): Plan {
 
 /** The app's address: /<tab>/<item>. */
 export function place(path: string): { view: string; item: string } {
-  const [view = "", item = ""] = path.replace(/^\//, "").split("/").map(decodeURIComponent);
-  return { view, item };
+  const [view = "", ...item] = path.replace(/^\//, "").split("/").map(decodeURIComponent);
+  return { view, item: item.join("/") };
 }
 export const address = (view: string, item: string | number = "") =>
-  `/${encodeURIComponent(view)}${item === "" ? "" : `/${encodeURIComponent(item)}`}`;
+  ["", view, ...(item === "" ? [] : String(item).split("/"))].map(encodeURIComponent).join("/");
 
-export const fileId = (path: string) => path.replace(/^.*\//, "").replace(/\.md$/, "");
+/** A file's place in its folder: two files can have the same name. */
+export const fileId = (path: string, folder: string) => path.slice(folder.replace(/\/*$/, "/").length).replace(/\.md$/, "");
 const inFolder = (path: string, folder: string) => folder !== "" && path.startsWith(folder.replace(/\/*$/, "/")) && path.endsWith(".md");
 export const filesOf = (view: View, paths: string[]) => paths.filter((p) => inFolder(p, view.folder)).sort();
 
@@ -62,13 +63,13 @@ export function mention(text: string, views: View[], paths: string[]): string | 
   const page = views.find((v) => v.layout === "text" && v.file === hits[0]);
   if (page) return address(page.id);
   const list = views.find((v) => v.layout === "files" && inFolder(hits[0], v.folder));
-  return list ? address(list.id, fileId(hits[0])) : null;
+  return list ? address(list.id, fileId(hits[0], list.folder)) : null;
 }
 
 /** A line of an md file that names it, and what is under it. */
 export function titled(text: string, path: string): { title: string; body: string } {
   const m = text.match(/^# (.+)\n*/);
-  return m ? { title: m[1].replace(/`/g, ""), body: text.slice(m[0].length) } : { title: fileId(path), body: text };
+  return m ? { title: m[1].replace(/`/g, ""), body: text.slice(m[0].length) } : { title: path.replace(/^.*\//, "").replace(/\.md$/, ""), body: text };
 }
 
 /** Lines such as "Status: built" under each other stay on lines of their own. */

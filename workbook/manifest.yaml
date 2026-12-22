@@ -2,6 +2,8 @@ manifestVersion: 1
 name: "@aaddrick/workbook"
 version: "2026.12.22.1"
 license: MIT
+# The page needs app platform 1.14. This is the oldest release it was tried with.
+minSwampVersion: "20261220.153913.0"
 description: >-
   A project's workbook as swamp records: an ordered task list, a handover and a flowchart, with a
   page that shows them in tabs next to the repo's own md files. Agents change it with short commands,

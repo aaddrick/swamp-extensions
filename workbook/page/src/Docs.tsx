@@ -26,13 +26,13 @@ export function Files({ view, item }: { view: View; item: string }) {
   }, [client, key]);
   const wanted = find.trim().toLowerCase();
   const shown = files.filter((p) => !wanted || `${p} ${texts[p] ?? ""}`.toLowerCase().includes(wanted));
-  const path = files.find((p) => fileId(p) === item) ?? (item ? undefined : files[0]);
+  const path = files.find((p) => fileId(p, view.folder) === item) ?? (item ? undefined : files[0]);
   const side = (
     <>
       {view.text && <div className="mb-4 text-sm"><Md>{view.text}</Md></div>}
       <Input type="search" placeholder={`Search ${view.title.toLowerCase()}`} aria-label={`Search ${view.title}`} value={find} onChange={(e) => setFind(e.target.value)} />
       <nav className="mt-3 flex flex-col" aria-label={view.title}>
-        {shown.map((p) => <Go key={p} to={address(view.id, fileId(p))} aria-current={p === path ? "page" : undefined}
+        {shown.map((p) => <Go key={p} to={address(view.id, fileId(p, view.folder))} aria-current={p === path ? "page" : undefined}
           className="rounded-md px-2 py-1.5 hover:bg-muted aria-[current]:bg-muted aria-[current]:font-medium">{titled(texts[p] ?? "", p).title}</Go>)}
       </nav>
       {!shown.length && <p className="mt-4 text-muted-foreground">{files.length ? "Nothing matches." : `No md files in ${view.folder}.`}</p>}
@@ -62,7 +62,7 @@ export function Text({ view }: { view: View }) {
       {view.text && <Md>{view.text}</Md>}
       {view.handover && <div>
         {h && <p className="mb-3 text-sm text-muted-foreground">Written {new Date(h.writtenAt).toLocaleString()}</p>}
-        <Editable text={h?.text ?? ""} seen={h?.writtenAt} save={(text, seen) => run("handover", { text, seen })} />
+        <Editable text={h?.text ?? ""} seen={h?.writtenAt ?? ""} save={(text, seen) => run("handover", { text, seen })} />
       </div>}
       {view.file && <File path={view.file} />}
     </div></div>

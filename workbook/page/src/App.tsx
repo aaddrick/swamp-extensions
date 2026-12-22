@@ -37,6 +37,7 @@ function TabEditor({ view, close }: { view: View; close(): void }) {
   const { plan, run, busy } = usePlan();
   const [title, setTitle] = useState(view.title);
   const [text, setText] = useState(view.text);
+  const [seen] = useState(view.changedAt); // moving the tab doesn't change it
   const i = plan.views.findIndex((v) => v.id === view.id);
   // A tab moves right by putting the one after it before this one.
   const left = () => run("view", { id: view.id, before: plan.views[i - 1].id });
@@ -48,7 +49,7 @@ function TabEditor({ view, close }: { view: View; close(): void }) {
         <div className="flex flex-col gap-2"><Label htmlFor="tab-title">Name</Label><Input id="tab-title" value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} /></div>
         <div className="flex flex-col gap-2"><Label htmlFor="tab-text">Text at the top</Label><Textarea id="tab-text" value={text} onChange={(e) => setText(e.target.value)} /></div>
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy || !title.trim()} onClick={async () => { if (await run("view", { id: view.id, title: title.trim(), text })) close(); }}>Save</Button>
+          <Button disabled={busy || !title.trim()} onClick={async () => { if (await run("view", { id: view.id, title: title.trim(), text, seen })) close(); }}>Save</Button>
           <Button variant="outline" disabled={busy || i < 1} onClick={left}>Move left</Button>
           <Button variant="outline" disabled={busy || i > plan.views.length - 2} onClick={right}>Move right</Button>
         </div>

@@ -80,10 +80,11 @@ export function TaskList({ view, item }: { view: View; item: string }) {
     </>
   );
   return <Split side={side} picked={!!item} back={address(view.id)}
-    main={<TaskDetail key={item} id={picked} link={link} leave={() => navigate(address(view.id))} />} />;
+    main={<TaskDetail key={picked} id={picked} link={link} leave={() => navigate(address(view.id))}
+      begin={() => { if (!item && picked) navigate(link(picked), { replace: true }); }} />} />;
 }
 
-function TaskDetail({ id, link, leave }: { id: number | undefined; link(id: number): string; leave(): void }) {
+function TaskDetail({ id, link, leave, begin }: { id: number | undefined; link(id: number): string; leave(): void; begin(): void }) {
   const { plan, run, busy } = usePlan();
   const t = id === undefined ? undefined : plan.tasks.get(id);
   if (!t) return <p className="text-muted-foreground">{id ? `There is no task ${id}.` : "No tasks yet."}</p>;
@@ -101,7 +102,7 @@ function TaskDetail({ id, link, leave }: { id: number | undefined; link(id: numb
         {t.after.length > 0 && <p><span className="text-muted-foreground">Waits for </span>{names(t.after)}</p>}
         {next.length > 0 && <p><span className="text-muted-foreground">Holds up </span>{names(next.map((o) => o.id))}</p>}
       </div>}
-      <div className="mt-4"><Editable text={t.body} seen={t.changedAt} save={(body, seen) => run("edit", { id: t.id, body, seen })}
+      <div className="mt-4"><Editable text={t.body} seen={t.changedAt} begin={begin} save={(body, seen) => run("edit", { id: t.id, body, seen })}
         extra={t.doneAt
           ? <Button size="sm" disabled={busy} onClick={() => run("reopen", { id: t.id })}>Reopen</Button>
           : <>

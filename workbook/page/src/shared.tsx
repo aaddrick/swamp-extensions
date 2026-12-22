@@ -13,7 +13,7 @@ export const usePlan = () => useContext(Ctx)!;
 export function PlanProvider({ children }: { children: ReactNode }) {
   const { app } = useSwamp();
   const book = app.methods[0]?.behavior ?? "workbook"; // the one app.yaml names
-  const { data, error, refetch } = useRequest("data.query", { predicate: `modelName == ${JSON.stringify(book)} && specName in ["task", "box", "view", "open", "handover"]`, limit: 2000 });
+  const { data, error, refetch } = useRequest("data.query", { predicate: `modelName == ${JSON.stringify(book)} && specName in ["task", "box", "view", "open", "handover"]`, limit: 10_000 });
   const { version } = useDataChanges({ behaviors: [book] });
   useEffect(() => {
     if (version > 0) refetch();
@@ -38,7 +38,12 @@ export function PlanProvider({ children }: { children: ReactNode }) {
       setRunning((n) => n - 1);
     }
   };
-  return <Ctx.Provider value={{ plan, paths, run, canWrite: !app.local, busy: running > 0 }}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ plan, paths, run, canWrite: !app.local, busy: running > 0 }}>
+      {data?.data.limited && <p role="status" className="bg-muted px-4 py-2 text-sm">This workbook has more records than the page can read, so some are missing here.</p>}
+      {children}
+    </Ctx.Provider>
+  );
 }
 
 export function Go({ to, children, ...rest }: { to: string; children: ReactNode; className?: string; "aria-current"?: "page" | "true"; title?: string }) {
@@ -70,8 +75,8 @@ export const Md = ({ children }: { children: string }) => (
 type Save = (text: string, seen: string | undefined) => Promise<boolean>;
 
 /** Text that turns into an editor. `save` says whether it went well. */
-export function Editable({ text, seen, save, empty = "Nothing written yet.", extra }: {
-  text: string; seen?: string; save: Save; empty?: string; extra?: ReactNode;
+export function Editable({ text, seen, save, empty = "Nothing written yet.", extra, begin }: {
+  text: string; seen?: string; save: Save; empty?: string; extra?: ReactNode; begin?(): void;
 }) {
   const { canWrite, busy } = usePlan();
   const [draft, setDraft] = useState<string | null>(null);
@@ -81,7 +86,7 @@ export function Editable({ text, seen, save, empty = "Nothing written yet.", ext
     return (
       <>
         {canWrite && <div className="mb-4 flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => { setFrom({ text, seen }); setDraft(text); }}>Edit text</Button>{extra}
+          <Button size="sm" variant="outline" onClick={() => { begin?.(); setFrom({ text, seen }); setDraft(text); }}>Edit text</Button>{extra}
         </div>}
         {text ? <Md>{text}</Md> : <p className="text-muted-foreground">{empty}</p>}
       </>

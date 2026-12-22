@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { address, type Box, flow, keepLines, lines, mention, place, planOf, titled, type View } from "./data.ts";
+import { address, type Box, fileId, flow, keepLines, lines, mention, place, planOf, titled, type View } from "./data.ts";
 
 const view = (v: Partial<View>) => ({ id: "x", title: "X", layout: "files", order: 1, text: "", sections: [], handover: false, file: "", folder: "", changedAt: "", ...v }) as View;
 const box = (id: string, column: number, row: number, to: Box["to"] = []) => ({ id, title: id, column, row, to }) as Box;
@@ -17,6 +17,7 @@ test("tabs come in their order, and tasks by number", () => {
 
 test("an address leads back to its tab and item", () => {
   expect(place(address("tasks", 18))).toEqual({ view: "tasks", item: "18" });
+  expect(place(address("docs", "a b/README"))).toEqual({ view: "docs", item: "a b/README" });
   expect(place("/")).toEqual({ view: "", item: "" });
 });
 
@@ -37,6 +38,11 @@ test("every arrow is drawn, also up, sideways and past other boxes", () => {
 
 test("only lines that name something keep their break", () => {
   expect(keepLines("Source: a\nStatus: b\nand c")).toBe("Source: a  \nStatus: b\nand c");
+});
+
+test("two files with one name have addresses of their own", () => {
+  expect(["docs/a/README.md", "docs/b/README.md"].map((p) => fileId(p, "docs"))).toEqual(["a/README", "b/README"]);
+  expect(fileId("docs/a/x.md", "docs/a/")).toBe("x");
 });
 
 test("titles", () => {

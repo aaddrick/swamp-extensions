@@ -11,10 +11,10 @@ type Same<A, B> = [keyof A] extends [keyof B] ? [keyof B] extends [keyof A] ? B 
 const _same: [Same<Page.Task, Task>, Same<Page.Box, Box>, Same<Page.View, View>] = [true, true, true];
 
 /** Records in memory, each checked against its schema as it is written. */
-function context(repoDir = "") {
+function context(repoDir = "", name = "workbook") {
   const own: Any = {};
   const ctx: C = {
-    definition: { name: "workbook" }, modelType: "type", modelId: "id",
+    definition: { name }, modelType: "type", modelId: "id",
     readModelData: (_b, spec) => Promise.resolve(Object.values(own[spec] ?? {}).map((v) => ({ attributes: structuredClone(v) as Any }))),
     readResource: (name) => Promise.resolve(Object.values(own as Record<string, Any>).map((s) => s[name]).find(Boolean) ?? null),
     writeResource: (spec, name, value) => {
@@ -171,12 +171,19 @@ Deno.test("restore brings back every record as it was", async () => {
 });
 
 Deno.test("the CLAUDE.md block is added once, replaced after that, and leaves the rest alone", () => {
-  const block = (x: string) => `<!-- BEGIN workbook: ${x} -->\n${x}\n<!-- END workbook -->`;
+  const block = (x: string) => `<!-- BEGIN workbook: written by ${x} -->\n${x}\n<!-- END workbook -->`;
   const one = withGuide("# Mine\n", block("a"));
   assertEquals(one, `# Mine\n\n${block("a")}\n`);
   assertEquals(withGuide(one + "\n## After\n", block("b")), `# Mine\n\n${block("b")}\n\n## After\n`);
   assertEquals(withGuide("", block("a")), `${block("a")}\n`);
-  assertThrows(() => withGuide("<!-- END workbook -->", block("a")), Error, "lost its first or last line");
+  // A text about the block isn't the block, and Windows line ends stay.
+  const prose = "What is between `<!-- BEGIN workbook` and `<!-- END workbook -->` is generated.\n<!-- BEGIN workbook-rules -->\n";
+  assertEquals(withGuide(prose, block("a")), `${prose}\n${block("a")}\n`);
+  const windows = withGuide("# Mine\r\n", block("a"));
+  assertEquals(windows.replaceAll("\r\n", "").includes("\n"), false);
+  assertEquals(withGuide(windows + "after\r\n", block("b")), windows.replace("by a", "by b").replace("\r\na\r\n", "\r\nb\r\n") + "after\r\n");
+  assertThrows(() => withGuide(`${one}\n${block("b")}`, block("c")), Error, "once each");
+  assertThrows(() => withGuide("<!-- END workbook -->", block("a")), Error, "once each");
 });
 
 Deno.test({
@@ -196,11 +203,115 @@ Deno.test({
       const doc = await Deno.readTextFile(`${dir}/AGENTS.md`);
       assertEquals(doc.split("BEGIN workbook").length, 2);
       assertStringIncludes(doc, "--server ws://127.0.0.1:9090");
-      assertStringIncludes(doc, "http://127.0.0.1:9090/apps/@aaddrick/acme-workbook");
+      assertStringIncludes(doc, "http://127.0.0.1:9090/apps/@local/acme-workbook");
       assertEquals(own.installed.installed.name, "acme");
+      await run("install", { server: "", collective: "acme" });
+      assertStringIncludes(await Deno.readTextFile(`${dir}/extensions/apps/acme-workbook/app.yaml`), 'name: "@acme/acme-workbook"');
+      assertEquals((await Deno.readTextFile(`${dir}/AGENTS.md`)).includes("--server"), false);
+      // One workbook to a repo, and a file that isn't UTF-8 stays as it is.
+      const other = context(dir, "other");
+      await assertRejects(() => other.run("install", { title: "Other", name: "acme" }), Error, "belongs to workbook workbook");
+      await Deno.writeFile(`${dir}/CLAUDE.md`, new Uint8Array([0x23, 0x20, 0xe9, 0x0a]));
+      await assertRejects(() => run("install"), Error, "isn't UTF-8");
+      assertEquals([...await Deno.readFile(`${dir}/CLAUDE.md`)], [0x23, 0x20, 0xe9, 0x0a]);
       assertEquals((await Deno.stat(`${dir}/extensions/apps/acme-workbook/dist/assets/page.js`)).isFile, true);
     } finally {
       await Deno.remove(dir, { recursive: true });
     }
   },
+});
+
+Deno.test("the order holds however often things are put in the same place", async () => {
+  const p = await plan();
+  await p.run("view", { id: "a", title: "A", layout: "list" });
+  await p.run("view", { id: "b", title: "B", layout: "list" });
+  await p.run("view", { id: "c", title: "C", layout: "list" });
+  for (let i = 0; i < 80; i++) {
+    const [id, before] = i % 2 ? [31, 32] : [32, 31];
+    await p.run("move", { id, before });
+    const at = p.list();
+    assertEquals([at[0], at.indexOf(before) - at.indexOf(id)], [18, 1]);
+    const [v, w] = i % 2 ? ["b", "c"] : ["c", "b"];
+    await p.run("view", { id: v, before: w });
+    const tabs = (Object.values(p.own.view) as View[]).sort((x, y) => x.order - y.order).map((x) => x.id);
+    assertEquals(tabs, ["a", v, w]);
+  }
+});
+
+Deno.test("moving a tab doesn't outdate it, changing it does", async () => {
+  const p = await plan();
+  await p.run("view", { id: "a", title: "A", layout: "list" });
+  await p.run("view", { id: "b", title: "B", layout: "list" });
+  const seen = p.own.view["view-b"].changedAt;
+  await new Promise((r) => setTimeout(r, 2));
+  await p.run("view", { id: "b", before: "a" });
+  await p.run("view", { id: "b", title: "Mine", seen });
+  await assertRejects(() => p.run("view", { id: "b", title: "Theirs", seen }), Error, "changed since");
+});
+
+Deno.test("finishing a task twice keeps the first date", async () => {
+  const p = await plan();
+  await p.run("done", { id: 18 });
+  const at = p.own.task["task-18"].doneAt;
+  await new Promise((r) => setTimeout(r, 2));
+  await p.run("done", { id: 18 });
+  assertEquals(p.own.task["task-18"].doneAt, at);
+});
+
+Deno.test("restore refuses doubles before it writes anything", async () => {
+  const p = await plan(), q = context();
+  const task = p.own.task["task-18"];
+  const all = { sections: Object.values(p.own.section), tasks: [task, task], boxes: [], views: [], handover: null };
+  await assertRejects(() => q.run("restore", all), Error, "two tasks would be called 18");
+  assertEquals(q.own, {});
+});
+
+Deno.test("a server's address can't carry a command", () => {
+  const ok = (server: string) => behavior.methods.install.arguments.safeParse({ server }).success;
+  for (const s of ["ws://127.0.0.1:9090", "wss://swamp.example.com/acme", "http://[::1]:9090"]) assertEquals(ok(s), true);
+  for (const s of ["ws://x;ls", "ws://$(ls)", "ws://a:b@x", "ws://x y", "ftp://x"]) assertEquals(ok(s), false);
+});
+
+Deno.test("a text written where there was none is refused if there is one by now", async () => {
+  const p = await plan();
+  await p.run("handover", { text: "a session's" });
+  await assertRejects(() => p.run("handover", { text: "the page's", seen: "" }), Error, "changed since");
+  assertEquals(p.own.handover.handover.text, "a session's");
+});
+
+Deno.test("a task moved within its group stays in it, and moving doesn't outdate its text", async () => {
+  const { own, run } = context();
+  await run("setup");
+  await run("addMany", { tasks: ["A", "A", "B", "B"].map((group, i) => ({ title: `${group}${i + 1}`, group })) });
+  const seen = own.task["task-1"].changedAt;
+  await run("move", { id: 1, before: 3 });
+  assertEquals([own.open.open.tasks.map((t: Any) => t.id), own.task["task-1"].group], [[2, 1, 3, 4], "A"]);
+  await run("move", { id: 1, before: 4 });
+  assertEquals(own.task["task-1"].group, "B");
+  await run("edit", { id: 1, body: "still fits", seen });
+});
+
+Deno.test("removeTask takes a task out everywhere", async () => {
+  const p = await plan();
+  await p.run("box", { id: "a", title: "A", tasks: [18, 31] });
+  await p.run("removeTask", { id: 18 });
+  assertEquals("task-18" in p.own.task, false);
+  assertEquals([p.own.task["task-31"].after, p.own.task["task-32"].after, p.own.box["box-a"].tasks], [[], [31], [31]]);
+  assertEquals(p.list(), [31, 32, 33]);
+});
+
+Deno.test("refused: files swamp would refuse, unknown sections on a tab, two boxes in one place", async () => {
+  const ok = (f: string) => behavior.methods.install.arguments.safeParse({ files: [f] }).success;
+  for (const f of ["docs/**/*.md", "CLAUDE.md", "a b/?.md", ".github/x.md"]) assertEquals(ok(f), true, f);
+  for (const f of ["/abs/*.md", "docs/{a,b}.md", "docs/../x", "./x", "a//b", "a\\b", "!x"]) assertEquals(ok(f), false, f);
+  const p = await plan();
+  await assertRejects(() => p.run("view", { id: "t", title: "T", layout: "list", sections: ["nxt"] }), Error, "there is no section nxt");
+  const box = (id: string) => ({ id, title: id, note: "", built: false, text: "", tasks: [], column: 0, row: 0, to: [], changedAt: "" });
+  await assertRejects(() => context().run("restore", { sections: [], tasks: [], boxes: [box("a"), box("b")], views: [], handover: null }), Error, "would both be at");
+});
+
+Deno.test("setup names folders it can't make an address of", async () => {
+  const { own, run } = context();
+  await run("setup", { folders: ["docs/\u0434\u043e\u043a\u0438"] });
+  assertEquals(own.view["view-documents-1"].folder, "docs/\u0434\u043e\u043a\u0438");
 });

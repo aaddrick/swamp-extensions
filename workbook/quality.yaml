@@ -1,0 +1,4 @@
+version: 1
+accept:
+  - rule: behavior-spelling
+    reason: the page needs app platform 1.14, which only swamp releases that know this spelling have

@@ -5,6 +5,10 @@ page that shows them in tabs. The page can also show the repo's own md files. Ag
 the workbook with short commands (a skill), people on the page. The page holds no project content, so
 nobody spends time or tokens on editing a website.
 
+**The records are only on the machine that runs swamp for the repo**, in `.swamp/`, not in git. A clone,
+another worktree or a CI job doesn't have them, and `git clean -fdx` deletes them. To share a workbook, use
+one `swamp serve`; to be safe, [back it up](#back-up-and-restore).
+
 ## Set up a repo
 
 In the root of the repo:
@@ -13,9 +17,8 @@ In the root of the repo:
 swamp extension pull @aaddrick/workbook    # brings the skill too
 swamp behavior create @aaddrick/workbook workbook
 swamp behavior run workbook setup --input folders:json='["docs/decisions"]'
-swamp behavior run workbook install --input title="Acme shop: tasks, flowchart, handover, decisions" \
-  --input files:json='["docs/**/*.md"]'
-swamp app approve @aaddrick/<repo>-workbook     # a person, not an agent; asks first
+swamp behavior run workbook install --input title="Acme shop: tasks, flowchart, handover, decisions" --input files:json='["docs/**/*.md"]'
+swamp app approve @local/<repo>-workbook     # a person, not an agent; asks first
 ```
 
 To work on the workbook itself, load it from a checkout in place of the first line:
@@ -24,13 +27,18 @@ To work on the workbook itself, load it from a checkout in place of the first li
 - **The skill** lands in the repo's skills folder (`.claude/skills/workbook`) with the first command.
 - **`setup`** makes three sections (next, waiting, later) and the tabs: tasks, flowchart, handover, one
   for each of `folders`, and one for `file` (such as `README.md`). Both can be left out.
-- **`install`** writes the page to `extensions/apps/<repo>-workbook`, and a "Workbook" part in CLAUDE.md
-  that tells sessions to read the tasks and the handover first. It goes in AGENTS.md if there is only
-  that one. The rest of the file is left alone.
+- **`install`** writes the page to `extensions/apps/<repo>-workbook`, and a "Workbook" part in CLAUDE.md, or
+  in AGENTS.md if there is only that one. The rest of the file is left alone. That part tells coding agents
+  to read the tasks and the handover at the start of a session, and **to keep the workbook up to date without
+  being asked**. If you don't want that, say so outside the part.
   - `title` is all that swamp's app menu shows besides the name: say which project it is and what is in
     it, in at most 100 characters.
   - `files` are the files the page may read. Without it, none: then leave out `folders` and `file` too.
-  - `server` is the address of the repo's `swamp serve`, if it has one.
+  - `server` is the address of the repo's `swamp serve`, if it has one. It is written into CLAUDE.md, so in a
+    repo you share give one that works for the others too.
+  - `name` and `collective` make the page's name, `@<collective>/<name>-workbook`. They are the repo's folder and
+    `local` if left out. Choose before the first approval: a new name is a new page to approve.
+- A repo has room for one workbook.
 - **With a running `swamp serve`**: restart it after the first command, and give the others
   `--server <address>`. The page needs serve with its dashboard on (`--dashboard`).
 - **Add to CLAUDE.md yourself**, outside the Workbook part, what "done" and "proven" mean in the project.
@@ -49,16 +57,17 @@ To work on the workbook itself, load it from a checkout in place of the first li
 | `handover` | one text |
 | `open` | the open tasks in order with what blocks them, written again by every change to a task or section |
 
-Every change keeps the version before it, 50 back. A change can name the version it was made from
-(`seen`) and is refused if the record changed since; the page always does. The commands are in
-the skill, and every method with its inputs in `swamp behavior list workbook --json`.
+Every change keeps the version before it, 50 back; removing a record removes them too. A change can name
+the version it was made from (`seen`) and is refused if the record changed since. The page does that
+whenever someone edits a text or a title. The commands are in the skill, also for reading an earlier version, and every method with its inputs in `swamp behavior list workbook --json`.
 
 ## Back up and restore
 
-The records are in the repo's `.swamp/`, not in git. This writes them all to one file:
+This writes all records to one file. It needs `jq`, and bash or zsh (on Windows, Git Bash or WSL). Run it on the
+machine that has the data and without `--server`, which gives 1,000 records at most:
 
 ```bash
-swamp data query 'modelName == "workbook" && specName in ["section","task","box","view","handover"]' --json |
+swamp data query 'modelName == "workbook" && specName in ["section","task","box","view","handover"]' --limit 10000 --json |
   jq '[.results[]] as $r | def of(s): [$r[] | select(.specName == s).content];
       {sections: of("section"), tasks: of("task"), boxes: of("box"), views: of("view"), handover: of("handover")[0]}' > workbook.json
 ```
@@ -91,3 +100,8 @@ deno test -A extensions/behaviors/      # without -A it skips the test of `insta
 cd page && bun install
 swamp app build && bunx tsc --noEmit && bun test    # in this order: the build writes the types
 ```
+
+## Windows
+
+Made on Linux and not tried on Windows. The behavior and the page have nothing that ties them to one system.
+The commands are written for bash and zsh; the skill has the PowerShell 7 form of its shortcut.
