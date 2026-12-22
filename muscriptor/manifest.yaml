@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@aaddrick/muscriptor"
-version: "2026.12.22.1"
+version: "2026.12.22.2"
 license: MIT
 description: >-
   Turn a recording into MIDI on this machine with MuScriptor (Kyutai and Mirelo): every

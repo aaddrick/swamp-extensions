@@ -75,16 +75,41 @@ const settings = {
 /** The settings as `ctx.globalArgs` has them. */
 export type GlobalArgs = z.infer<typeof GlobalArgs>;
 
-const Name = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 /** What `transcribe` takes: a name, one source of audio, and any setting for this run only. */
 export const TranscribeArgs = z.object({
-  name: Name.describe("What to call the result"),
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).describe("What to call the result"),
   path: z.string().startsWith("/").optional().describe("The audio, a file on this machine: WAV, FLAC, MP3 or OGG"),
   data: z.object({ behavior: z.string().min(1), name: z.string().min(1) }).optional().describe(
     "Or a file another behavior stored",
   ),
   again: z.boolean().default(false).describe("Listen again though the audio and the settings are the same"),
-  ...z.object(settings).partial().shape,
+  // The settings again, because the registry lists only what is written out here. A test keeps them the same.
+  version: z.string().regex(/^\d+(\.\d+)+((a|b|rc|\.post|\.dev)\d+)?$/, "an exact version, such as 0.4.0").describe(
+    "MuScriptor's version on PyPI, exact",
+  ).optional(),
+  packagesBefore: z.string().datetime().describe(
+    "Its dependencies are the newest from before this moment, so the same settings always make the same environment. Move it along with version",
+  ).optional(),
+  model: z.enum(["small", "medium", "large"]).describe("Which weights").optional(),
+  weightsRevision: z.string().regex(/^[0-9a-f]{40}$/).nullable().describe(
+    "Commit of the weights on Hugging Face; null is the one downloaded last",
+  ).optional(),
+  device: z.enum(["auto", "cuda", "mps", "cpu"]).optional(),
+  instruments: z.array(z.string().min(1)).describe(
+    "Only these can be heard, such as voice or electric_bass; empty is all",
+  ).optional(),
+  beamSize: z.number().int().min(1).optional(),
+  cfgCoef: z.number().describe("How strongly the model is held to the audio and instruments; 1 is off").optional(),
+  temperature: z.number().positive().nullable().describe(
+    "Sample at this temperature; null takes the likeliest, the same every time",
+  ).optional(),
+  batchSize: z.number().int().min(1).describe(
+    "Pieces of 5 s heard at once; over 1 is faster but breaks notes where pieces meet",
+  ).optional(),
+  minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI").optional(),
+  keepPrevious: z.enum(["on", "safe", "off"]).describe(
+    "What happens to another version's environment, and to other revisions of the same weights. on: they stay. safe: deleted after a successful transcription. off: the environments are deleted before the new one is made, the weights as with safe",
+  ).optional(),
 }).refine((a) => !a.path !== !a.data, "give either path or data");
 type TranscribeArgs = z.infer<typeof TranscribeArgs>;
 
@@ -500,7 +525,7 @@ export function methods(run: RunTool = runTool) {
     forget: {
       description: "Delete transcriptions, with their notes and MIDI",
       kind: "action" as const,
-      arguments: z.object({ names: z.array(Name) }),
+      arguments: z.object({ names: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)) }),
       execute: async ({ names }: { names: string[] }, ctx: Ctx) => {
         for (const name of names) {
           // The notes last: they are written first, so whatever there is of a transcription, there are notes.
@@ -521,7 +546,14 @@ const METHODS = methods();
 /** The behavior type swamp loads. */
 export const behavior = {
   type: "@aaddrick/muscriptor",
-  version: "2026.12.22.1",
+  version: "2026.12.22.2",
+  upgrades: [
+    {
+      toVersion: "2026.12.22.2",
+      description: "The registry lists all arguments of transcribe; nothing else changed",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgs,
   resources: {
     transcription: {

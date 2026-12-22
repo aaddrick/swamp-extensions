@@ -1,6 +1,7 @@
 // Without uv or the model: `run` is a stand-in that makes the folders and answers as the script does.
 import { assert, assertEquals, assertRejects, assertStringIncludes } from "jsr:@std/assert@1";
 import { parseMidi } from "npm:midi-file@1.2.4";
+import { z } from "npm:zod@4";
 import { folderName, withEnvironment } from "./_lib/environment.ts";
 import { HeardSchema, toMidi } from "./_lib/midi.ts";
 import { type RunTool, runTool } from "./_lib/process.ts";
@@ -418,6 +419,16 @@ Deno.test("forget: notes, MIDI and record go; a name that isn't there is fine", 
   await t.transcribe();
   await t.m.forget.execute({ names: ["s", "gone"] }, t.ctx);
   assertEquals([t.files.size, t.records.size], [0, 0]);
+});
+
+Deno.test("transcribe takes the settings exactly as the behavior has them", () => {
+  const all = Object.keys(GlobalArgs.shape), one = TranscribeArgs.shape as unknown as Record<string, z.ZodOptional>;
+  const settings = Object.keys(one).filter((k) => !["name", "path", "data", "again"].includes(k));
+  assertEquals(settings, all.slice(0, -4)); // all but the last four, as the README says
+  for (const k of settings) {
+    const inner = (GlobalArgs.shape as unknown as Record<string, z.ZodDefault>)[k].unwrap();
+    assertEquals(z.toJSONSchema(one[k].unwrap() as z.ZodType), z.toJSONSchema(inner as z.ZodType), k);
+  }
 });
 
 Deno.test("a version is exact", () => {
