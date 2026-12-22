@@ -45,7 +45,7 @@ On the behavior, as global arguments. All but the last four can also be given to
 | `instruments` | all | Only these can be heard. A wrong name gives the list of names |
 | `beamSize`, `cfgCoef`, `temperature`, `batchSize` | MuScriptor's | `batchSize` over 1 breaks notes held from one 5 s piece to the next |
 | `minNoteMs` | 60 | |
-| `keepPrevious` | `true` | See below |
+| `keepPrevious` | `on` | `on`, `safe` or `off`: see below |
 | `limitMinutes` | 20 | The model is stopped after this |
 | `setupMinutes` | 30 | |
 | `environments` | `~/.cache/swamp-muscriptor` | |
@@ -64,9 +64,15 @@ globalArguments:
 Set `version`, and `packagesBefore` to a moment after its release. The next `transcribe` makes a new environment beside
 the old one; going back is setting both back. Nothing already transcribed changes until it is transcribed again.
 
-With `keepPrevious: false`, a transcription that succeeds then deletes the other environments in the folder, and other
-revisions of the same weights. A run with its own `version`, `packagesBefore`, `model` or `weightsRevision` deletes
-nothing. By hand:
+What happens to the previous one is up to `keepPrevious`:
+
+| | Other environments in the folder | Other revisions of the same weights |
+|---|---|---|
+| `on` | stay | stay |
+| `safe` | deleted after a transcription with the new one succeeds | the same |
+| `off` | deleted before the new one is made: never two at once, but nothing to go back to if it fails | as with `safe`, because getting them back takes a download by hand |
+
+A run with its own `version`, `packagesBefore`, `model` or `weightsRevision` deletes nothing. By hand:
 
 ```bash
 swamp behavior run muscriptor prune                                    # only says what would go

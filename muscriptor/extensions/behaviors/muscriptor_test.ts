@@ -152,11 +152,11 @@ Deno.test("a new version: the old environment stays by default", async () => {
   assertEquals(t.heardTimes(), 2);
 });
 
-Deno.test("keepPrevious false: the old environment and revision go, after success only, and not for a one-off", async () => {
+Deno.test("keepPrevious safe: the old environment and revision go, after success only, and not for a one-off", async () => {
   await using t = await setup();
   await t.transcribe();
   await Deno.mkdir(`${t.root}/env/mine`);
-  Object.assign(t.ctx.globalArgs, { keepPrevious: false });
+  Object.assign(t.ctx.globalArgs, { keepPrevious: "safe" });
   await t.transcribe({ version: "0.3.0" });
   assertEquals((await t.folders()).length, 3);
   t.ctx.globalArgs.version = "0.5.0";
@@ -164,11 +164,25 @@ Deno.test("keepPrevious false: the old environment and revision go, after succes
   assertEquals(await t.folders(), ["mine", folderName({ version: "0.5.0", packagesBefore: "2026-12-20T05:51:14Z" })]);
   assertEquals(t.asked.at(-1), ["delete", { revisions: [OLD] }]); // not the small weights
 
-  await using u = await setup({ keepPrevious: false }, { transcribe: "CUDA out of memory" });
+  await using u = await setup({ keepPrevious: "safe" }, { transcribe: "CUDA out of memory" });
   await Deno.mkdir(`${u.root}/env/muscriptor-0.3.0_20260101000000Z`, { recursive: true });
   await assertRejects(() => u.transcribe(), Error, "CUDA out of memory");
   assertEquals((await u.folders()).length, 2);
   assertEquals(u.files.size, 0);
+});
+
+Deno.test("keepPrevious off: the old environment goes before the new one is made, the weights only after success", async () => {
+  await using t = await setup({ keepPrevious: "off" }, { pip: "no network" });
+  await Deno.mkdir(`${t.root}/env/muscriptor-0.3.0_20260101000000Z`, { recursive: true });
+  await t.m.transcribe.execute(TranscribeArgs.parse({ name: "s", path: `${t.root}/a.wav`, version: "0.5.0" }), t.ctx)
+    .catch(() => {});
+  assertEquals((await t.folders()).length, 1); // a one-off deletes nothing
+  await assertRejects(() => t.transcribe(), Error, "no network");
+  assertEquals([await t.folders(), t.asked], [[], []]);
+
+  await using u = await setup({ keepPrevious: "off" });
+  await u.transcribe();
+  assertEquals(u.asked.map(([w]) => w), ["transcribe", "weights", "delete"]);
 });
 
 Deno.test("prune: only says what would go, then deletes it; weights when asked", async () => {

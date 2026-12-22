@@ -7,8 +7,8 @@
  *   another `minNoteMs` only makes the MIDI again.
  * - `install` makes the Python environment and downloads the weights. `transcribe` makes a missing environment too,
  *   so a new `version` needs nothing else; it never downloads weights, and the model runs offline.
- * - `prune` deletes environments, and if asked weights, that the settings don't use. `keepPrevious: false` does that
- *   after every successful transcription, for environments and for other revisions of the same weights.
+ * - `prune` deletes environments, and if asked weights, that the settings don't use. `keepPrevious` has
+ *   `transcribe` do that for environments and for other revisions of the same weights.
  * - `forget` deletes transcriptions.
  *
  * Every setting is a global argument, and most can be given to `transcribe` for one run.
@@ -44,8 +44,8 @@ const settings = {
     "Pieces of 5 s heard at once; over 1 is faster but breaks notes where pieces meet",
   ),
   minNoteMs: z.number().min(0).describe("Shorter notes are false ones and are left out of the MIDI"),
-  keepPrevious: z.boolean().describe(
-    "false: a successful transcription deletes the other environments and other revisions of the same weights",
+  keepPrevious: z.enum(["on", "safe", "off"]).describe(
+    "What happens to another version's environment, and to other revisions of the same weights. on: they stay. safe: deleted after a successful transcription. off: the environments are deleted before the new one is made, the weights as with safe",
   ),
 };
 
@@ -62,7 +62,7 @@ export const GlobalArgs = z.object({
   temperature: settings.temperature.default(null),
   batchSize: settings.batchSize.default(1),
   minNoteMs: settings.minNoteMs.default(60),
-  keepPrevious: settings.keepPrevious.default(true),
+  keepPrevious: settings.keepPrevious.default("on"),
   limitMinutes: z.number().positive().default(20).describe("The model is stopped after this long"),
   setupMinutes: z.number().positive().default(30).describe(
     "How long making the environment, or downloading weights, may take",
@@ -244,6 +244,14 @@ export function methods(run: RunTool = runTool) {
       : [];
   }
 
+  /** The environment to use; with keepPrevious off, the others go before a missing one is made. */
+  async function prepare(ctx: Ctx, g: GlobalArgs, usual: boolean): Promise<{ folder: string; handles: Handle[] }> {
+    const handles = usual && g.keepPrevious === "off"
+      ? await clear(ctx, g, "", { dryRun: false, unfinished: false })
+      : [];
+    return { folder: await ready(ctx, g), handles };
+  }
+
   async function read(ctx: Ctx, args: TranscribeArgs): Promise<{ audio: string; bytes: Uint8Array }> {
     if (args.path) return { audio: args.path, bytes: await Deno.readFile(args.path) };
     const { behavior, name } = args.data!;
@@ -261,7 +269,7 @@ export function methods(run: RunTool = runTool) {
       arguments: z.object({}),
       execute: async (_: unknown, ctx: Ctx) => {
         const { version, packagesBefore, model, weightsRevision, setupMinutes } = ctx.globalArgs;
-        const folder = await ready(ctx, { version, packagesBefore });
+        const { folder, handles } = await prepare(ctx, ctx.globalArgs, true);
         const { revision } = z.object({ revision: z.string() }).parse(
           await ask(ctx, folder, "fetch", { size: model, revision: weightsRevision }, setupMinutes),
         );
@@ -274,7 +282,7 @@ export function methods(run: RunTool = runTool) {
           installedAt: new Date().toISOString(),
         };
         ctx.logger.info(`MuScriptor ${version} is ready, with the ${model} weights ${revision.slice(0, 8)}`);
-        return { dataHandles: [await ctx.writeResource("installed", "installed", now)] };
+        return { dataHandles: [...handles, await ctx.writeResource("installed", "installed", now)] };
       },
     },
     transcribe: {
@@ -310,9 +318,15 @@ export function methods(run: RunTool = runTool) {
           !args.again && last?.audioSha256 === audioSha256 && same(last.used, wanted(last.used.weightsRevision))
             ? last
             : null;
+        // Trying another version, model or revision for one run must not cost the usual one.
+        const usual = (["version", "packagesBefore", "model", "weightsRevision"] as const).every((k) =>
+          g[k] === ctx.globalArgs[k]
+        );
         let folder = "";
         if (!notes) {
-          folder = await ready(ctx, g);
+          const made = await prepare(ctx, g, usual);
+          folder = made.folder;
+          handles.push(...made.handles);
           const dir = await Deno.makeTempDir({ prefix: "muscriptor-audio-" });
           let heard: Heard;
           try {
@@ -385,11 +399,7 @@ export function methods(run: RunTool = runTool) {
           } parts, ${record.dropped} short ones left out`,
         );
 
-        // Trying another version, model or revision for one run must not cost the usual one.
-        const usual = (["version", "packagesBefore", "model", "weightsRevision"] as const).every((k) =>
-          g[k] === ctx.globalArgs[k]
-        );
-        if (folder && !g.keepPrevious && usual) {
+        if (folder && g.keepPrevious !== "on" && usual) {
           const unused = (all: Weights[]) =>
             all.filter((w) => w.model === model && w.revision !== notes!.used.weightsRevision);
           handles.push(...await clear(ctx, g, folder, { dryRun: false, unfinished: false, unused }));
