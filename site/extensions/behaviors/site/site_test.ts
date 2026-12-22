@@ -1,5 +1,14 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1";
-import { type Deps, doFetch, isFresh, SiteBlockedError, type SiteResponse } from "./site.ts";
+import {
+  behavior,
+  type Deps,
+  doFetch,
+  isFresh,
+  SiteBlockedError,
+  type SiteResponse,
+  sleep,
+  ThrottleSchema,
+} from "./site.ts";
 import { cacheKey, normalizeUrl } from "../../lib/cache_key.ts";
 import { backoffMs, hostAllowed, isRetryable, isTextual, parseRetryAfter } from "../../lib/http.ts";
 
@@ -168,4 +177,134 @@ Deno.test("hosts outside the site are refused before any request", async () => {
   const f = deps([]);
   await assertRejects(() => doFetch({ url: "https://other.test/", refresh: false }, ctx, f.d), Error, "not on this site");
   assertEquals(f.count(), 0);
+});
+
+// ---------- limits: bans, long waits, cancelling, redirects ----------
+
+// How coil-music's callers recognise a block (`isSiteBlock` in its _lib/contract.ts).
+const isSiteBlock = (message: string) =>
+  /in state \\?"cooling\\?"|asked to slow down|cool-down|not a bot|try again later|lock[ _]timeout/i.test(message);
+
+const status = (s: number, headers: Record<string, string> = {}) => () => new Response("", { status: s, headers });
+const get = (ctx: ReturnType<typeof fakeCtx>, f: ReturnType<typeof deps>, path = "x") =>
+  doFetch({ url: `https://site.test/${path}`, refresh: false }, ctx, f.d);
+
+Deno.test("the third 403 in a row starts a cool-down and is an error callers recognise as a block", async () => {
+  const ctx = fakeCtx({});
+  const f = deps([403, 403, 403].map((s) => status(s)));
+  await get(ctx, f, "1");
+  await get(ctx, f, "2");
+  assertEquals(ctx.calls.length, 0);
+  const err = await assertRejects(() => get(ctx, f, "3"), SiteBlockedError);
+  assert(isSiteBlock(err.message), err.message);
+  assertEquals(ctx.calls.map((c) => c.method), ["cool"]);
+  assertEquals(f.count(), 3);
+});
+
+Deno.test("a success between 403s starts the count again; a 404 does not", async () => {
+  const ctx = fakeCtx({});
+  const f = deps([403, 403, 200, 403, 404, 403].map((s) => status(s)));
+  for (let i = 0; i < 6; i++) await get(ctx, f, String(i));
+  assertEquals(ctx.calls.length, 0);
+  assertEquals(ctx.res.throttle.forbiddenInARow, 2);
+});
+
+Deno.test("a throttle record from before the 403 count is still read", async () => {
+  const ctx = fakeCtx({ minIntervalMs: 3000 });
+  ctx.res.throttle = {
+    lastRequestAt: "2026-12-20T00:00:00.000Z",
+    lastStatus: 200,
+    lastUrl: "https://site.test/old",
+    cooldownUntil: null,
+    reason: null,
+  };
+  assertEquals(ThrottleSchema.parse(ctx.res.throttle).forbiddenInARow, 0);
+  const f = deps([status(403)]);
+  await get(ctx, f);
+  assertEquals(f.slept, [3000]);
+  assertEquals(ctx.res.throttle.forbiddenInARow, 1);
+});
+
+Deno.test("a long Retry-After is not slept through: the site cools down at once, for at least that long", async () => {
+  for (const s of [429, 503, 500]) {
+    const ctx = fakeCtx({});
+    const f = deps([status(s, { "retry-after": "7200" })]);
+    const err = await assertRejects(() => get(ctx, f), SiteBlockedError);
+    assert(isSiteBlock(err.message), err.message);
+    assertEquals(f.slept, []);
+    assertEquals((ctx.calls[0].arguments as { minMs: number }).minMs, 7200_000);
+  }
+});
+
+Deno.test("cool lasts cooldownMs or the site's Retry-After, whichever is longer; reopen clears the 403 count", async () => {
+  for (const [minMs, wantMs] of [[0, 3600_000], [7200_000, 7200_000]]) {
+    const ctx = fakeCtx({ cooldownMs: 3600_000 });
+    ctx.res.throttle = { forbiddenInARow: 3 };
+    const before = Date.now();
+    await behavior.methods.cool.execute({ reason: "r", minMs }, ctx);
+    const until = Date.parse(ctx.res.throttle.cooldownUntil as string);
+    assert(until >= before + wantMs && until <= Date.now() + wantMs);
+    await assertRejects(() => behavior.methods.reopen.execute({ force: false }, ctx), Error, "still cooling");
+    await behavior.methods.reopen.execute({ force: true }, ctx);
+    assertEquals([ctx.res.throttle.cooldownUntil, ctx.res.throttle.forbiddenInARow], [null, 0]);
+  }
+});
+
+Deno.test("reopen is tried on a schedule, not once by a timer, so any cool-down length ends", () => {
+  assert(!("timers" in behavior.lifecycle));
+  assertEquals(behavior.lifecycle.triggers, [{ on: { schedule: "*/5 * * * *" }, in: ["cooling"], run: "reopen" }]);
+});
+
+Deno.test("an absurd Retry-After still gives a valid date", () => {
+  assertEquals(parseRetryAfter("99999999999999999"), 365 * 24 * 3600_000);
+});
+
+Deno.test("cancelling the run ends a wait at once", async () => {
+  const ac = new AbortController();
+  const waiting = sleep(3600_000, ac.signal);
+  ac.abort(new Error("cancelled"));
+  await assertRejects(() => waiting, Error, "cancelled");
+  await assertRejects(() => sleep(3600_000, ac.signal), Error, "cancelled");
+});
+
+Deno.test("cancelling the run ends a request, with no retry and no cool-down", async () => {
+  const ac = new AbortController();
+  const ctx = Object.assign(fakeCtx({}), { signal: ac.signal });
+  const f = deps([]);
+  let requests = 0;
+  f.d.fetch = ((_url: string, init: RequestInit) => {
+    requests++;
+    return new Promise((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      ac.abort(new Error("cancelled"));
+    });
+  }) as typeof fetch;
+  await assertRejects(() => get(ctx, f), Error, "cancelled");
+  assertEquals([requests, f.slept.length, ctx.calls.length], [1, 0, 0]);
+});
+
+Deno.test("a redirect within the site is followed, paced like any request", async () => {
+  const ctx = fakeCtx({ minIntervalMs: 3000 });
+  const f = deps([status(302, { location: "https://www.site.test/b" }), () => new Response("ok")]);
+  await get(ctx, f, "a");
+  const r = ctx.res[`r-${await cacheKey("https://site.test/a")}`] as SiteResponse;
+  assertEquals([r.status, r.url], [200, "https://site.test/a"]);
+  assertEquals(f.slept, [3000]);
+  assertEquals(ctx.res.throttle.lastUrl, "https://www.site.test/b");
+});
+
+Deno.test("a redirect off the site's hosts, or off the web, is refused before any request to it", async () => {
+  for (const location of ["https://other.test/b", "//other.test/b", "file://site.test/etc/passwd"]) {
+    const ctx = fakeCtx({});
+    const f = deps([status(302, { location })]);
+    await assertRejects(() => get(ctx, f), Error, "not on this site");
+    assertEquals(f.count(), 1);
+  }
+});
+
+Deno.test("a redirect loop ends", async () => {
+  const ctx = fakeCtx({});
+  const f = deps(Array.from({ length: 50 }, () => status(302, { location: "/x" })));
+  await assertRejects(() => get(ctx, f), Error, "redirects");
+  assertEquals(f.count(), 6);
 });

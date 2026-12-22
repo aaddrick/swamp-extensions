@@ -10,6 +10,14 @@ export function isRetryable(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+/** Statuses whose `Location` is the next request to make. */
+export function isRedirect(status: number): boolean {
+  return [301, 302, 303, 307, 308].includes(status);
+}
+
+/** A year: longer Retry-Afters are cut to it, so a nonsense number still makes a valid date. */
+const MAX_WAIT_MS = 365 * 24 * 3600_000;
+
 /**
  * Parse a `Retry-After` header into milliseconds. RFC 9110 allows either
  * delay-seconds or an HTTP-date. Returns `undefined` when absent or invalid.
@@ -17,9 +25,9 @@ export function isRetryable(status: number): boolean {
 export function parseRetryAfter(header: string | null, now: number = Date.now()): number | undefined {
   if (!header) return undefined;
   const trimmed = header.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  if (/^\d+$/.test(trimmed)) return Math.min(Number(trimmed) * 1000, MAX_WAIT_MS);
   const at = Date.parse(trimmed);
-  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+  return Number.isNaN(at) ? undefined : Math.min(Math.max(0, at - now), MAX_WAIT_MS);
 }
 
 /** Whether a content type is text we can safely decode and return inline. */
@@ -29,11 +37,13 @@ export function isTextual(contentType: string | null): boolean {
   return ct.startsWith("text/") || ct.includes("json") || ct.includes("xml") || ct.includes("javascript");
 }
 
-/** Whether `url`'s host is one of `hosts` or a subdomain of one. */
+/** Whether `url` is http(s) and its host is one of `hosts` or a subdomain of one. */
 export function hostAllowed(url: string, hosts: string[]): boolean {
   let host: string;
   try {
-    host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) return false;
+    host = u.hostname.toLowerCase();
   } catch {
     return false;
   }

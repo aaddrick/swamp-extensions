@@ -8,16 +8,32 @@
  * - Cache in swamp data: each response body is a `body` file (raw bytes, so
  *   JSON, HTML, MIDI and audio all work) beside a `response` record; text
  *   bodies are also returned inline. Queryable with `swamp data query`.
- * - Retries: 408, 429 and 5xx and network errors, honouring Retry-After.
- * - Cool-down: when retries run out on 429/503 the site moves to the
- *   `cooling` lifecycle state; swamp then refuses `fetch` and `turn` until
- *   `reopen` succeeds (after `cooldownMs`; a timer runs it under swamp serve).
+ * - Retries: 408, 429 and 5xx and network errors, honouring a Retry-After of
+ *   up to 30 s. The method holds the site's lock while it waits (other callers
+ *   give up at 60 s), so a longer one starts the cool-down at once.
+ * - Cool-down: when retries run out on 429/503, when Retry-After is long, or on
+ *   the third 403 in a row (one file may be forbidden; a run of them is a ban),
+ *   the site moves to the `cooling` lifecycle state; swamp then refuses `fetch`
+ *   and `turn` until `reopen` succeeds, after `cooldownMs` or Retry-After,
+ *   whichever is later. Under swamp serve a trigger tries `reopen` every five
+ *   minutes: a lifecycle timer has a fixed delay and fires only once, so it
+ *   can't follow a deadline that varies.
+ * - Redirects: each hop is checked against `hosts` and paced like any request.
+ * - Cancelling the run stops its waits and requests.
  * - `turn` paces a request made by another tool (e.g. yt-dlp) through the
  *   same clock and cool-down.
  */
 import { z } from "npm:zod@4";
 import { cacheKey, normalizeUrl, sha256Hex } from "../../lib/cache_key.ts";
-import { backoffMs, hostAllowed, isRetryable, isSlowDown, isTextual, parseRetryAfter } from "../../lib/http.ts";
+import {
+  backoffMs,
+  hostAllowed,
+  isRedirect,
+  isRetryable,
+  isSlowDown,
+  isTextual,
+  parseRetryAfter,
+} from "../../lib/http.ts";
 
 export const GlobalArgs = z.object({
   hosts: z.array(z.string().min(1)).min(1).describe("Hosts this site may request (subdomains included)"),
@@ -40,6 +56,7 @@ export const ThrottleSchema = z.object({
   lastUrl: z.string().nullable(),
   cooldownUntil: z.string().nullable(),
   reason: z.string().nullable(),
+  forbiddenInARow: z.number().int().default(0).describe("403s since the last success or reopen"),
 });
 export type Throttle = z.infer<typeof ThrottleSchema>;
 
@@ -66,20 +83,42 @@ const FetchArgs = z.object({
 });
 type FetchArgs = z.infer<typeof FetchArgs>;
 
+/** Longest Retry-After waited out inside a run; past it the site cools down instead. */
+export const MAX_RETRY_AFTER_MS = 30_000;
+/** This many 403s in a row are a ban, not a forbidden file. */
+export const MAX_FORBIDDEN = 3;
+const MAX_REDIRECTS = 5;
+
+/** The site is now cooling. Callers recognise a block by the words "cool-down" in the message. */
 export class SiteBlockedError extends Error {
-  constructor(public status: number, url: string) {
-    super(`site asked to slow down (HTTP ${status}) and retries ran out: ${url}`);
+  constructor(public status: number, why: string) {
+    super(`site blocked us, cool-down started: ${why}`);
   }
 }
 
 export interface Deps {
   fetch: typeof fetch;
-  sleep: (ms: number) => Promise<void>;
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   now: () => number;
+}
+/** Wait `ms`, or reject as soon as `signal` aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 const realDeps: Deps = {
   fetch: (...a) => fetch(...a),
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep,
   now: () => Date.now(),
 };
 
@@ -92,6 +131,7 @@ const emptyThrottle: Throttle = {
   lastUrl: null,
   cooldownUntil: null,
   reason: null,
+  forbiddenInARow: 0,
 };
 
 async function readThrottle(ctx: Ctx): Promise<Throttle> {
@@ -103,17 +143,20 @@ export async function waitTurn(ctx: Ctx, g: GlobalArgs, deps: Deps): Promise<Thr
   const t = await readThrottle(ctx);
   if (t.lastRequestAt) {
     const wait = Date.parse(t.lastRequestAt) + g.minIntervalMs - deps.now();
-    if (wait > 0) await deps.sleep(wait);
+    if (wait > 0) await deps.sleep(wait, ctx.signal);
   }
   return t;
 }
 
+/** Record a request. A success ends a run of 403s; other answers neither end it nor add to it. */
 async function recordRequest(ctx: Ctx, t: Throttle, status: number | null, url: string | null, deps: Deps) {
+  const ok = status !== null && status >= 200 && status < 300;
   return await ctx.writeResource("throttle", "throttle", {
     ...t,
     lastRequestAt: new Date(deps.now()).toISOString(),
     lastStatus: status,
     lastUrl: url,
+    forbiddenInARow: status === 403 ? t.forbiddenInARow + 1 : ok ? 0 : t.forbiddenInARow,
   });
 }
 
@@ -124,9 +167,57 @@ export function isFresh(r: SiteResponse | null, maxAgeMs: number, now: number): 
 }
 
 /**
+ * GET `url`, following redirects by hand: the platform's own following would
+ * leave the site's hosts unchecked. Every hop waits its turn and is recorded.
+ * Returns the reason as a string on a network error or timeout.
+ */
+async function request(url: string, ctx: Ctx, g: GlobalArgs, deps: Deps): Promise<Response | string> {
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const t = await waitTurn(ctx, g, deps);
+    const timeout = AbortSignal.timeout(g.timeoutMs);
+    let res: Response | null = null;
+    let failed = "";
+    try {
+      res = await deps.fetch(url, {
+        headers: { "User-Agent": g.userAgent, "Accept": g.accept },
+        redirect: "manual",
+        signal: ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout,
+      });
+    } catch (err) {
+      failed = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    }
+    await recordRequest(ctx, t, res?.status ?? null, url, deps);
+    if (!res) {
+      ctx.signal?.throwIfAborted(); // cancelled, not a network error to retry
+      return failed;
+    }
+    const location = isRedirect(res.status) ? res.headers.get("location") : null;
+    if (!location) return res;
+    await res.body?.cancel();
+    const next = new URL(location, url).href;
+    if (!hostAllowed(next, g.hosts)) {
+      throw new Error(`${url} redirects to ${next}, which is not on this site's hosts (${g.hosts.join(", ")})`);
+    }
+    url = next;
+  }
+  throw new Error(`more than ${MAX_REDIRECTS} redirects, last to ${url}`);
+}
+
+/** Move this site to `cooling`, for at least `minMs`, and throw SiteBlockedError. */
+async function block(ctx: Ctx, status: number, reason: string, minMs = 0): Promise<never> {
+  const r = await ctx.runModel({
+    definition: ctx.definition.name,
+    method: "cool",
+    arguments: { reason, minMs },
+  });
+  if (!r.ok) throw new Error(`could not start the cool-down: ${r.error.message}`);
+  throw new SiteBlockedError(status, reason);
+}
+
+/**
  * The fetch method's body. Returns the data handles written. Throws
  * SiteBlockedError (after moving the site to `cooling`) when the site keeps
- * asking us to slow down.
+ * asking us to slow down, asks for a long wait, or keeps answering 403.
  */
 export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) {
   const g = GlobalArgs.parse(ctx.globalArgs ?? {});
@@ -142,20 +233,17 @@ export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) 
 
   let lastStatus = 0;
   let lastReason = "";
+  let retryAfter: number | undefined;
   for (let attempt = 0; attempt <= g.retryDelaysMs.length; attempt++) {
-    const t = await waitTurn(ctx, g, deps);
-    let res: Response | null = null;
-    try {
-      res = await deps.fetch(args.url, {
-        headers: { "User-Agent": g.userAgent, "Accept": g.accept },
-        signal: AbortSignal.timeout(g.timeoutMs),
-      });
-    } catch (err) {
-      lastReason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    const res = await request(args.url, ctx, g, deps);
+    if (typeof res === "string") {
+      lastReason = res;
+      if (attempt < g.retryDelaysMs.length) await deps.sleep(backoffMs(attempt, g.retryDelaysMs), ctx.signal);
+      continue;
     }
-    await recordRequest(ctx, t, res?.status ?? null, args.url, deps);
 
-    if (res && !isRetryable(res.status)) {
+    retryAfter = parseRetryAfter(res.headers.get("retry-after"), deps.now());
+    if (!isRetryable(res.status)) {
       const bytes = new Uint8Array(await res.arrayBuffer());
       const contentType = res.headers.get("content-type");
       const handles = [];
@@ -184,27 +272,26 @@ export async function doFetch(args: FetchArgs, ctx: Ctx, deps: Deps = realDeps) 
           text,
         } satisfies SiteResponse),
       );
+      const { forbiddenInARow } = await readThrottle(ctx);
+      if (res.status === 403 && forbiddenInARow >= MAX_FORBIDDEN) {
+        await block(ctx, 403, `HTTP 403 ${forbiddenInARow} times in a row: ${args.url}`, retryAfter);
+      }
       return handles;
     }
 
-    let retryAfter: number | undefined;
-    if (res) {
-      lastStatus = res.status;
-      lastReason = `HTTP ${res.status}`;
-      retryAfter = parseRetryAfter(res.headers.get("retry-after"), deps.now());
-      await res.body?.cancel();
+    lastStatus = res.status;
+    lastReason = `HTTP ${res.status}`;
+    await res.body?.cancel();
+    if (retryAfter !== undefined && retryAfter > MAX_RETRY_AFTER_MS) {
+      await block(ctx, res.status, `HTTP ${res.status}, Retry-After ${retryAfter / 1000} s: ${args.url}`, retryAfter);
     }
-    if (attempt < g.retryDelaysMs.length) await deps.sleep(backoffMs(attempt, g.retryDelaysMs, retryAfter));
+    if (attempt < g.retryDelaysMs.length) {
+      await deps.sleep(backoffMs(attempt, g.retryDelaysMs, retryAfter), ctx.signal);
+    }
   }
 
   if (isSlowDown(lastStatus)) {
-    const r = await ctx.runModel({
-      definition: ctx.definition.name,
-      method: "cool",
-      arguments: { reason: `${lastReason} after ${g.retryDelaysMs.length + 1} tries: ${args.url}` },
-    });
-    if (!r.ok) throw new Error(`could not start the cool-down: ${r.error.message}`);
-    throw new SiteBlockedError(lastStatus, args.url);
+    await block(ctx, lastStatus, `${lastReason} after ${g.retryDelaysMs.length + 1} tries: ${args.url}`, retryAfter);
   }
   throw new Error(`gave up after ${g.retryDelaysMs.length + 1} tries (${lastReason}): ${args.url}`);
 }
@@ -253,13 +340,16 @@ export const behavior = {
     },
     cool: {
       description: "Start a cool-down: fetch and turn are refused until reopen",
-      arguments: z.object({ reason: z.string().min(1) }),
-      execute: async (args: { reason: string }, ctx: Ctx) => {
+      arguments: z.object({
+        reason: z.string().min(1),
+        minMs: z.number().min(0).default(0).describe("Cool for at least this long, when over cooldownMs (Retry-After)"),
+      }),
+      execute: async (args: { reason: string; minMs?: number }, ctx: Ctx) => {
         const g = GlobalArgs.parse(ctx.globalArgs ?? {});
         const t = await readThrottle(ctx);
         const handle = await ctx.writeResource("throttle", "throttle", {
           ...t,
-          cooldownUntil: new Date(Date.now() + g.cooldownMs).toISOString(),
+          cooldownUntil: new Date(Date.now() + Math.max(g.cooldownMs, args.minMs ?? 0)).toISOString(),
           reason: args.reason,
         });
         return { dataHandles: [handle] };
@@ -273,7 +363,12 @@ export const behavior = {
         if (!args.force && t.cooldownUntil && Date.parse(t.cooldownUntil) > Date.now()) {
           throw new Error(`still cooling until ${t.cooldownUntil} (${t.reason ?? "no reason"}); pass force=true`);
         }
-        const handle = await ctx.writeResource("throttle", "throttle", { ...t, cooldownUntil: null, reason: null });
+        const handle = await ctx.writeResource("throttle", "throttle", {
+          ...t,
+          cooldownUntil: null,
+          reason: null,
+          forbiddenInARow: 0,
+        });
         return { dataHandles: [handle] };
       },
     },
@@ -285,8 +380,17 @@ export const behavior = {
       fetch: { from: ["open"] },
       turn: { from: ["open"] },
       cool: { from: ["open"], to: "cooling" },
-      reopen: { from: ["cooling"], to: "open" },
+      reopen: {
+        from: ["cooling"],
+        to: "open",
+        requires: {
+          when: "${{ args.force || !has(self.data.throttle.attributes) || " +
+            "self.data.throttle.attributes.cooldownUntil == null || " +
+            "timestamp(self.data.throttle.attributes.cooldownUntil) <= now() }}",
+          message: "Still cooling down (the throttle data says until when, and why); pass force=true to end it early.",
+        },
+      },
     },
-    timers: [{ in: "cooling", after: "1h", run: "reopen" }],
+    triggers: [{ on: { schedule: "*/5 * * * *" }, in: ["cooling"], run: "reopen" }],
   },
 };

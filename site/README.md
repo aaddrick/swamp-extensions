@@ -7,8 +7,9 @@ One swamp behavior per website, used as the only way to reach that site.
 | One request at a time per site | swamp's per-behavior lock; one behavior per site |
 | Spacing across runs | `throttle` resource; every request waits `minIntervalMs` after the last |
 | Cache, binary-safe | `body` file data (raw bytes) + `response` record; text bodies also inline as `text` |
-| Retries | 408, 429, 5xx and network errors, `retryDelaysMs` backoff or `Retry-After`, whichever is longer |
-| Cool-down | after retries run out on 429/503 the site enters `cooling`; swamp refuses `fetch`/`turn` until `reopen` (allowed once `cooldownMs` has passed, or with `force=true`; a timer runs it under `swamp serve`) |
+| Retries | 408, 429, 5xx and network errors, `retryDelaysMs` backoff or `Retry-After`, whichever is longer; a `Retry-After` over 30 s starts the cool-down instead of holding the lock |
+| Cool-down | after retries run out on 429/503, on a long `Retry-After`, or on the third 403 in a row (a success resets the count), the site enters `cooling`; swamp refuses `fetch`/`turn` until `reopen` (allowed once `cooldownMs` or `Retry-After` has passed, whichever is later, or with `force=true`; under `swamp serve` a trigger tries it every five minutes) |
+| Redirects | followed only within `hosts`; each hop waits its turn |
 | Other tools | `turn` waits for the next slot and records a request made outside swamp (e.g. yt-dlp) |
 
 ## Create one per site
@@ -29,7 +30,7 @@ The result's `response` attributes carry `status`, `ok`, `contentType`, `sha256`
 - `fetch {url, maxAgeMs?, refresh?}`: from the cache when fresh (`maxAgeMs` 0 = never expires), otherwise a polite GET.
   Non-2xx statuses other than retryable ones are recorded (`ok: false`) and not cached as bodies.
 - `turn {note?}`: pace and record an external request.
-- `cool {reason}` / `reopen {force?}`: the cool-down, normally driven by `fetch` itself.
+- `cool {reason, minMs?}` / `reopen {force?}`: the cool-down, normally driven by `fetch` itself.
 
 ## Tests
 
